@@ -26,7 +26,9 @@ def _load_root_env() -> None:
         if entry.startswith("export "):
             entry = entry[len("export "):].strip()
         name, separator, value = entry.partition("=")
-        if not separator or name.strip() not in {"BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID", "VERCEL_OIDC_TOKEN"}:
+        if not separator or name.strip() not in {
+            "BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID", "VERCEL_OIDC_TOKEN", "EDGE_ADMIN_TOKEN",
+        }:
             continue
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:

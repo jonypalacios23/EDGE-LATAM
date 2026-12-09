@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date
+import re
+import threading
+import time
+import unicodedata
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 from urllib.error import HTTPError, URLError
@@ -16,9 +20,16 @@ LEAGUE_ID = 239
 LEAGUE_IDS = [239, 240]  # 239 Primera A, 240 Primera B
 SEASON = 2026
 TIMEOUT_SECONDS = 15
+ODDS_CACHE_SECONDS = 3 * 60 * 60
 FINAL_STATUSES = {"FT", "AET", "PEN"}
 LIVE_STATUSES = {"1H", "HT", "2H", "ET", "BT", "P", "LIVE"}
 CANCEL_STATUSES = {"PST", "CANC", "ABD", "AWD", "WO"}
+_ODDS_CACHE: Dict[int, Tuple[float, Dict[str, Dict[str, object]], bool]] = {}
+_ODDS_LOCK = threading.RLock()
+_STATS_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
+_STATS_LOCK = threading.RLock()
+_FIXTURE_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
+_FIXTURE_LOCK = threading.RLock()
 
 
 def _load_api_key(env_path: Optional[Path] = None) -> Optional[str]:
@@ -56,6 +67,175 @@ def _headers() -> Dict[str, str]:
     if not api_key:
         raise RuntimeError("Falta API_FOOTBALL_KEY en variable de entorno o archivo .env")
     return {"x-apisports-key": api_key, "Accept": "application/json"}
+
+
+def _normalizar_texto(valor: object) -> str:
+    texto = unicodedata.normalize("NFKD", str(valor or "").casefold())
+    return "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+
+
+def _linea_de_valor(valor: Dict[str, object]) -> Optional[float]:
+    handicap = valor.get("handicap")
+    try:
+        if handicap is not None:
+            return float(str(handicap).replace(",", "."))
+    except (TypeError, ValueError):
+        pass
+    texto = str(valor.get("value", ""))
+    match = re.search(r"(?:over|under|mas|menos|\+|-)\s*([0-9]+(?:[.,][0-9]+)?)", texto, re.I)
+    if not match:
+        return None
+    try:
+        return float(match.group(1).replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _tipo_odds(bet_name: object) -> Optional[str]:
+    nombre = _normalizar_texto(bet_name)
+    if "corner" in nombre:
+        return "corners_over_8_5"
+    if "card" in nombre or "booking" in nombre:
+        return "tarjetas_over_4_5"
+    if "shot" in nombre and ("target" in nombre or "goal" in nombre):
+        return "tiros_over_8_5"
+    if "goal" in nombre and ("over" in nombre or "under" in nombre or "total" in nombre):
+        return "goles_over_2_5"
+    return None
+
+
+_ODDS_LINEAS = {
+    "corners_over_8_5": 8.5,
+    "goles_over_2_5": 2.5,
+    "tarjetas_over_4_5": 4.5,
+    "tiros_over_8_5": 8.5,
+}
+
+
+def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
+    """Return exact-line Over/Under pairs; never mix books or market lines."""
+    response = payload.get("response", [])
+    por_mercado: Dict[str, Dict[str, object]] = {}
+    for fila in response if isinstance(response, list) else []:
+        bookmakers = fila.get("bookmakers", []) if isinstance(fila, dict) else []
+        for bookmaker in bookmakers if isinstance(bookmakers, list) else []:
+            nombre_casa = str(bookmaker.get("name", "")) if isinstance(bookmaker, dict) else ""
+            bets = bookmaker.get("bets", []) if isinstance(bookmaker, dict) else []
+            encontrados: Dict[str, Dict[str, float]] = {}
+            ganador_1x2: Dict[str, float] = {}
+            cuota_1x = None
+            for bet in bets if isinstance(bets, list) else []:
+                if not isinstance(bet, dict):
+                    continue
+                nombre_apuesta = _normalizar_texto(bet.get("name"))
+                if "double chance" in nombre_apuesta or "doble oportunidad" in nombre_apuesta:
+                    for value in bet.get("values", []) if isinstance(bet.get("values"), list) else []:
+                        if not isinstance(value, dict):
+                            continue
+                        etiqueta = _normalizar_texto(value.get("value")).replace(" ", "")
+                        if etiqueta in {"1x", "homedraw", "home/draw", "homeordraw", "homeordraw"}:
+                            try:
+                                cuota_1x = float(value.get("odd"))
+                            except (TypeError, ValueError):
+                                pass
+                if "match winner" in nombre_apuesta or nombre_apuesta in {"1x2", "fulltime result"}:
+                    for value in bet.get("values", []) if isinstance(bet.get("values"), list) else []:
+                        if not isinstance(value, dict):
+                            continue
+                        etiqueta = _normalizar_texto(value.get("value"))
+                        lado = "home" if etiqueta in {"home", "1", "team 1"} else "draw" if etiqueta in {"draw", "x"} else "away" if etiqueta in {"away", "2", "team 2"} else None
+                        if lado:
+                            try:
+                                ganador_1x2[lado] = float(value.get("odd"))
+                            except (TypeError, ValueError):
+                                pass
+                tipo = _tipo_odds(bet.get("name"))
+                linea_objetivo = _ODDS_LINEAS.get(tipo or "")
+                if linea_objetivo is None:
+                    continue
+                for value in bet.get("values", []) if isinstance(bet.get("values"), list) else []:
+                    if not isinstance(value, dict):
+                        continue
+                    linea = _linea_de_valor(value)
+                    if linea is None or abs(linea - linea_objetivo) > 0.001:
+                        continue
+                    etiqueta = _normalizar_texto(value.get("value"))
+                    lado = "over" if etiqueta.startswith(("over", "mas", "+")) else "under" if etiqueta.startswith(("under", "menos", "-")) else None
+                    if lado is None:
+                        continue
+                    try:
+                        odd = float(value.get("odd"))
+                    except (TypeError, ValueError):
+                        continue
+                    if odd <= 1:
+                        continue
+                    encontrados.setdefault(tipo, {})[lado] = odd
+            for tipo, lados in encontrados.items():
+                if "over" not in lados or "under" not in lados:
+                    continue
+                over, under = lados["over"], lados["under"]
+                p_over, p_under = 1.0 / over, 1.0 / under
+                registro = {
+                    "over": over,
+                    "under": under,
+                    "probabilidad_sin_margen": p_over / (p_over + p_under),
+                    "source": nombre_casa or "API-Football odds",
+                    "linea": _ODDS_LINEAS[tipo],
+                    "capturada_en": datetime.now(timezone.utc).isoformat(),
+                }
+                actual = por_mercado.get(tipo)
+                # Prefer the best available Over price; fair probability remains from that same book.
+                if actual is None or over > float(actual["over"]):
+                    por_mercado[tipo] = registro
+            if cuota_1x and cuota_1x > 1 and all(lado in ganador_1x2 and ganador_1x2[lado] > 1 for lado in ("home", "draw", "away")):
+                probabilidades = {lado: 1.0 / odd for lado, odd in ganador_1x2.items()}
+                suma = sum(probabilidades.values())
+                registro_1x = {
+                    "over": cuota_1x,
+                    "probabilidad_sin_margen": (probabilidades["home"] + probabilidades["draw"]) / suma,
+                    "source": nombre_casa or "API-Football odds",
+                    "capturada_en": datetime.now(timezone.utc).isoformat(),
+                }
+                actual_1x = por_mercado.get("doble_oportunidad_1x")
+                if actual_1x is None or cuota_1x > float(actual_1x["over"]):
+                    por_mercado["doble_oportunidad_1x"] = registro_1x
+    return por_mercado
+
+
+def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str, Dict[str, object]]:
+    """Fetch pre-match odds at most once per fixture per documented three-hour interval."""
+    try:
+        fixture = int(fixture_id)
+    except (TypeError, ValueError):
+        return {}
+    ahora = time.monotonic()
+    with _ODDS_LOCK:
+        cache = _ODDS_CACHE.get(fixture)
+        cache_ttl = ODDS_CACHE_SECONDS if cache and cache[2] else 60
+        if cache and not force and ahora - cache[0] < cache_ttl:
+            return cache[1]
+    try:
+        payload = _get_json_original("odds", {"fixture": fixture})
+        odds = _parse_odds(payload)
+        odds["_meta"] = {
+            "capturada_en": datetime.now(timezone.utc).isoformat(),
+            "api_ok": True,
+        }
+        with _ODDS_LOCK:
+            _ODDS_CACHE[fixture] = (ahora, odds, True)
+        return odds
+    except Exception as error:
+        print("Error API-Football odds fixture={}: {}".format(fixture, error))
+        odds = {
+            "_meta": {
+                "capturada_en": datetime.now(timezone.utc).isoformat(),
+                "api_ok": False,
+            }
+        }
+        with _ODDS_LOCK:
+            # A transport/API error is retried after one minute; valid empty markets keep the 3h TTL.
+            _ODDS_CACHE[fixture] = (ahora, odds, False)
+        return odds
 
 
 def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object]:
@@ -110,6 +290,11 @@ def _sum_stat(responses: object, stat_type: str, none_is_zero: bool = False) -> 
 
 
 def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
+    ahora = time.monotonic()
+    with _STATS_LOCK:
+        cache = _STATS_CACHE.get(fixture_id)
+        if cache and ahora - cache[0] < 60:
+            return dict(cache[1])
     payload = _get_json("fixtures/statistics", {"fixture": fixture_id})
     responses = payload.get("response", [])
     corners = _sum_stat(responses, "Corner Kicks")
@@ -138,7 +323,7 @@ def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
                 fixture_id, cards, event_count
             )
         )
-    return {
+    resultado = {
         "corners_total": corners,
         "tarjetas_total": cards,
         "tarjetas_amarillas_total": yellow,
@@ -148,6 +333,9 @@ def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
         "tiros_a_puerta_total": shots_on_target,
         "fuente_estadisticas": "API-Football",
     }
+    with _STATS_LOCK:
+        _STATS_CACHE[fixture_id] = (ahora, resultado)
+    return dict(resultado)
 
 
 def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, object]]:
@@ -279,6 +467,11 @@ def obtener_resultado_por_fixture_id(fixture_id: object) -> Optional[Dict[str, o
         fixture_id_int = int(fixture_id)
     except (TypeError, ValueError):
         return None
+    ahora = time.monotonic()
+    with _FIXTURE_LOCK:
+        cache = _FIXTURE_CACHE.get(fixture_id_int)
+        if cache and ahora - cache[0] < 15:
+            return dict(cache[1])
     payload = _get_json("fixtures", {"id": fixture_id_int})
     response = payload.get("response", [])
     for row in response if isinstance(response, list) else []:
@@ -287,7 +480,11 @@ def obtener_resultado_por_fixture_id(fixture_id: object) -> Optional[Dict[str, o
         fixture = row.get("fixture", {})
         if not isinstance(fixture, dict) or str(fixture.get("id")) != str(fixture_id_int):
             continue
-        return _fixture_to_result(row)
+        resultado = _fixture_to_result(row)
+        if resultado is not None:
+            with _FIXTURE_LOCK:
+                _FIXTURE_CACHE[fixture_id_int] = (ahora, resultado)
+            return dict(resultado)
     return None
 
 

@@ -11,6 +11,15 @@ Para cambiar los partidos del día:
 1. Edita backend/partidos_hoy.json en el repositorio.
 2. Cambia local, visitante, estado, promedios, cuotas y banco. Guarda los cambios.
 3. Sube el cambio a GitHub. Vercel publicará una versión nueva automáticamente.
-4. La Lista de Hoy vuelve a consultar los datos cada 2 minutos mientras la página está abierta.
+4. La Lista de Hoy consulta el backend cada minuto mientras la página está abierta, sin recargar el documento.
 
 Los archivos publicados por Vercel forman parte de esa versión del sitio. Por eso, después de editar partidos_hoy.json hay que publicar el cambio en GitHub para que Vercel despliegue los datos nuevos.
+
+Panel interno de evidencia:
+1. Configura EDGE_ADMIN_TOKEN en las variables de entorno de Vercel con un secreto largo y privado.
+2. En local, agrega EDGE_ADMIN_TOKEN=<secreto> al .env de la raíz. No subas ese archivo a GitHub.
+3. Abre /admin en Vercel o http://localhost:5500/admin.html en local e ingresa el token.
+4. El panel separa resultados oficiales y estimados; los umbrales de muestra no garantizan rentabilidad.
+5. Para que el histórico sobreviva reinicios de funciones en Vercel, configura el almacenamiento Vercel Blob con sus credenciales de entorno. El panel informa si está usando Blob o el archivo local.
+
+La Lista de Hoy y el Histórico consultan el backend cada minuto mientras su pestaña está abierta. La actualización conserva el partido desplegado y la posición de lectura; no recarga el documento completo.

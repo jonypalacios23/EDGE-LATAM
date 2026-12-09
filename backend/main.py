@@ -1,25 +1,29 @@
 from __future__ import annotations
 
 import json
+import hmac
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional, Union
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 if __package__:
     from .calibracion import metricas_calibracion
+    from .evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from .api_football import (
         buscar_resultado_por_ids,
+        obtener_cuotas_fixture,
         obtener_resultado_por_fixture_id,
         obtener_resultados_partidos,
     )
     from .cartelera import obtener_cartelera_diaria
-    from .historico_storage import read_history, write_history
+    from .historico_storage import _blob_configured, _load_root_env, read_history, write_history
     from .corners import analizar_corners
     from .goles import analizar_goles
     from .kelly import calcular_kelly
@@ -28,13 +32,15 @@ if __package__:
     from .valor import liquidar_picks_finalizados, seleccionar_picks_dia
 else:
     from calibracion import metricas_calibracion
+    from evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from api_football import (
         buscar_resultado_por_ids,
+        obtener_cuotas_fixture,
         obtener_resultado_por_fixture_id,
         obtener_resultados_partidos,
     )
     from cartelera import obtener_cartelera_diaria
-    from historico_storage import read_history, write_history
+    from historico_storage import _blob_configured, _load_root_env, read_history, write_history
     from corners import analizar_corners
     from goles import analizar_goles
     from kelly import calcular_kelly
@@ -49,6 +55,42 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _contenido_admin() -> str:
+    ruta = Path(__file__).resolve().parent.parent / "frontend" / "admin.html"
+    try:
+        return ruta.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "<!doctype html><html lang='es'><meta charset='utf-8'><h1>Panel interno no disponible</h1></html>"
+
+
+@app.get("/admin", include_in_schema=False, response_class=HTMLResponse)
+@app.get("/admin.html", include_in_schema=False, response_class=HTMLResponse)
+def pagina_admin() -> HTMLResponse:
+    return HTMLResponse(_contenido_admin(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/admin/metricas")
+def obtener_metricas_admin(
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+) -> Dict[str, object]:
+    _load_root_env()
+    token_configurado = os.environ.get("EDGE_ADMIN_TOKEN")
+    if not token_configurado:
+        raise HTTPException(status_code=503, detail="Configura EDGE_ADMIN_TOKEN para habilitar el panel interno.")
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, token_configurado):
+        raise HTTPException(status_code=403, detail="Token de administrador inválido.")
+    try:
+        payload, _ = read_history(_ruta_historico())
+        partidos = payload.get("partidos", []) if isinstance(payload, dict) else []
+    except Exception as error:
+        print("No se pudo cargar histórico para el panel interno:", error)
+        raise HTTPException(status_code=503, detail="El histórico no está disponible temporalmente.")
+    resumen = resumir_evidencia(partidos)
+    resumen["persistencia"] = "vercel_blob" if _blob_configured() else "archivo_local"
+    resumen["datos_historicos"] = len(partidos) if isinstance(partidos, list) else 0
+    return resumen
 
 
 def _ruta_historico() -> Path:
@@ -77,6 +119,21 @@ def _clave_partido(partido: Dict[str, object]) -> str:
     )
 
 
+def _cuotas_cache_vigente(cuotas: object) -> bool:
+    if not isinstance(cuotas, dict) or not isinstance(cuotas.get("_meta"), dict):
+        return False
+    meta = cuotas["_meta"]
+    try:
+        capturada = datetime.fromisoformat(str(meta.get("capturada_en", "")).replace("Z", "+00:00"))
+        if capturada.tzinfo is None:
+            capturada = capturada.replace(tzinfo=timezone.utc)
+        edad = (datetime.now(timezone.utc) - capturada.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    limite = 3 * 60 * 60 if meta.get("api_ok") is True else 60
+    return 0 <= edad < limite
+
+
 def _guardar_historico(partidos: list) -> None:
     """Persist original predictions and update settlements as results arrive."""
     ruta = _ruta_historico()
@@ -95,10 +152,16 @@ def _guardar_historico(partidos: list) -> None:
             continue
         clave = _clave_partido(partido)
         anterior = por_clave.get(clave)
+        anterior_json = json.dumps(anterior, ensure_ascii=False, sort_keys=True) if anterior else None
+        snapshot = crear_snapshot(partido)
         actual = {
             "fixture_id": partido.get("fixture_id"),
+            "local_id": partido.get("local_id"),
+            "visitante_id": partido.get("visitante_id"),
             "fecha": partido.get("fecha"),
             "fecha_local": _fecha_local_partido(partido),
+            "league_id": partido.get("league_id"),
+            "modelo_version": partido.get("modelo_version") or MODELO_VERSION,
             "liga": partido.get("liga") or partido.get("liga_api") or "",
             "pais": partido.get("pais", ""),
             "local": partido.get("local", ""),
@@ -106,9 +169,21 @@ def _guardar_historico(partidos: list) -> None:
             "estado": partido.get("estado", "FINALIZADO"),
             "es_finalizado": bool(partido.get("es_finalizado")),
             "marcador_final": partido.get("marcador_final"),
+            "resultado_fuente": (partido.get("resultado_real") or {}).get("fuente") if isinstance(partido.get("resultado_real"), dict) else partido.get("resultado_fuente"),
+            "resultado_real": partido.get("resultado_real"),
+            "odds": partido.get("odds", {}),
             "picks_valor": partido.get("picks_valor", []),
-            "actualizado_en": datetime.now(ZoneInfo("UTC")).isoformat(),
         }
+        predicciones = list(anterior.get("predicciones", [])) if anterior and isinstance(anterior.get("predicciones"), list) else []
+        if snapshot and not any(
+            isinstance(item, dict) and item.get("snapshot_id") == snapshot.get("snapshot_id")
+            for item in predicciones
+        ):
+            predicciones.append(snapshot)
+            # Keep a bounded audit trail per fixture while preserving original and latest states.
+            if len(predicciones) > 60:
+                predicciones = predicciones[:1] + predicciones[-59:]
+        actual["predicciones"] = predicciones
         if anterior:
             picks_anteriores = {
                 p.get("tipo"): dict(p)
@@ -134,15 +209,29 @@ def _guardar_historico(partidos: list) -> None:
                                 pick_previo[campo] = pick_nuevo[campo]
             actual["picks_valor"] = list(picks_anteriores.values()) or actual["picks_valor"]
             # Refresh only live score/status; preserve pre-match names and picks.
-            for campo in ("marcador_final", "estado", "fecha_local", "es_finalizado"):
+            for campo in ("marcador_final", "estado", "fecha_local", "es_finalizado", "local_id", "visitante_id", "league_id", "resultado_fuente"):
                 if actual.get(campo):
                     anterior[campo] = actual[campo]
+            if isinstance(actual.get("resultado_real"), dict):
+                resultado_previo = anterior.get("resultado_real")
+                resultado_actual = dict(resultado_previo) if isinstance(resultado_previo, dict) else {}
+                resultado_actual.update({
+                    campo: valor for campo, valor in actual["resultado_real"].items()
+                    if valor is not None
+                })
+                anterior["resultado_real"] = resultado_actual
+            if isinstance(actual.get("odds"), dict) and actual["odds"]:
+                anterior["odds"] = actual["odds"]
             anterior["picks_valor"] = actual["picks_valor"]
-            anterior["actualizado_en"] = actual["actualizado_en"]
+            anterior["predicciones"] = actual["predicciones"]
+            if json.dumps(anterior, ensure_ascii=False, sort_keys=True) != anterior_json:
+                anterior["actualizado_en"] = datetime.now(ZoneInfo("UTC")).isoformat()
+                cambio = True
             por_clave[clave] = anterior
         else:
+            actual["actualizado_en"] = datetime.now(ZoneInfo("UTC")).isoformat()
             por_clave[clave] = actual
-        cambio = True
+            cambio = True
     if not cambio:
         return
     try:
@@ -511,6 +600,32 @@ def obtener_partidos_api() -> Dict[str, object]:
         except Exception as error:
             print("No se pudo cargar histórico para calibrar probabilidades:", error)
             historial_calibracion = {"partidos": []}
+        historico_por_fixture = {
+            str(anterior.get("fixture_id")): anterior
+            for anterior in historial_calibracion.get("partidos", [])
+            if isinstance(anterior, dict) and anterior.get("fixture_id") is not None
+        }
+
+        # Reuse persistent pre-match prices across Vercel cold starts; fetch at most every three hours.
+        # without an exact two-sided market the value comparison stays estimated.
+        for partido in partidos:
+            estado_corto = str(partido.get("estado_api") or partido.get("estado") or "").upper()
+            if partido.get("es_finalizado") or estado_corto not in {"NS", "TBD", "PROGRAMADO"}:
+                continue
+            fixture_id = partido.get("fixture_id")
+            if fixture_id is None:
+                continue
+            anterior = historico_por_fixture.get(str(fixture_id), {})
+            cuotas_anteriores = anterior.get("odds") if isinstance(anterior, dict) else None
+            if not partido.get("odds") and _cuotas_cache_vigente(cuotas_anteriores):
+                partido["odds"] = cuotas_anteriores
+            if _cuotas_cache_vigente(partido.get("odds")):
+                continue
+            cuotas = obtener_cuotas_fixture(fixture_id)
+            if cuotas:
+                partido["odds"] = cuotas
+            elif not isinstance(partido.get("odds"), dict):
+                partido["odds"] = {}
         total_picks = seleccionar_picks_dia(partidos, historial_calibracion.get("partidos", []))
         datos["calibracion"] = {
             "muestras_verificadas_por_mercado": metricas_calibracion(historial_calibracion.get("partidos", [])),
@@ -563,8 +678,12 @@ def obtener_historico() -> Dict[str, object]:
         if p.get("resultado_pick") in {"GANADO", "PERDIDO"} and not p.get("resultado_estimado")
     ]
     ganados = sum(1 for p in liquidados_verificados if p.get("resultado_pick") == "GANADO")
+    partidos_publicos = []
+    for partido in partidos:
+        publico = {clave: valor for clave, valor in partido.items() if clave not in {"predicciones", "odds"}}
+        partidos_publicos.append(publico)
     return {
-        "partidos": partidos,
+        "partidos": partidos_publicos,
         "resumen": {
             "partidos": len(partidos),
             "picks_verificados": len(liquidados_verificados),

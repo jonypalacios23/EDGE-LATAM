@@ -7,8 +7,18 @@ from zoneinfo import ZoneInfo
 
 if __package__:
     from .calibracion import calibrar_probabilidad
+    from .modelos_probabilidad import (
+        MODELO_VERSION, fuerzas_goles, media_cuenta_jerarquica_equipos, parametro_dependencia_goles,
+        probabilidad_1x_dixon_coles, probabilidad_implicita_sin_margen,
+        probabilidad_over_conteo, probabilidad_poisson_over,
+    )
 else:
     from calibracion import calibrar_probabilidad
+    from modelos_probabilidad import (
+        MODELO_VERSION, fuerzas_goles, media_cuenta_jerarquica_equipos, parametro_dependencia_goles,
+        probabilidad_1x_dixon_coles, probabilidad_implicita_sin_margen,
+        probabilidad_over_conteo, probabilidad_poisson_over,
+    )
 
 
 EDGE_MINIMO = 0.08
@@ -211,7 +221,7 @@ def _cuota_partido(partido: Dict[str, object], market: Dict[str, object]) -> Opt
         for key in (tipo,) + keys:
             valor = raiz.get(key)
             if isinstance(valor, dict):
-                valor = valor.get("cuota") or valor.get("odd")
+                valor = valor.get("over") or valor.get("cuota_over") or valor.get("cuota") or valor.get("odd")
             try:
                 if valor is not None and float(valor) > 1:
                     return float(valor)
@@ -220,66 +230,109 @@ def _cuota_partido(partido: Dict[str, object], market: Dict[str, object]) -> Opt
     return None
 
 
-def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object]) -> Tuple[float, str, bool]:
+def _probabilidad_mercado_cuota(partido: Dict[str, object], market: Dict[str, object]) -> Tuple[Optional[float], Optional[float], str]:
+    """Extract the offered over price and a no-vig probability when both sides exist."""
+    cuota = _cuota_partido(partido, market)
+    tipo = str(market["tipo"])
+    claves = {
+        "corners_over_8_5": ("corners_over_8_5", "cuota_over_8_5_corners", "cuota_corners_8_5"),
+        "goles_over_2_5": ("goles_over_2_5", "cuota_over_2_5", "cuota_goles_2_5"),
+        "tarjetas_over_4_5": ("tarjetas_over_4_5", "cuota_over_4_5", "cuota_tarjetas_4_5"),
+        "tiros_over_8_5": ("tiros_over_8_5", "cuota_over_8_5_tiros", "cuota_tiros_8_5"),
+        "doble_oportunidad_1x": ("doble_oportunidad_1x", "cuota_1x", "1x"),
+    }[tipo]
+    for raiz in (partido.get("odds"), partido.get("cuotas"), partido.get("mercados")):
+        if not isinstance(raiz, dict):
+            continue
+        for clave in (tipo,) + claves:
+            valor = raiz.get(clave)
+            if not isinstance(valor, dict):
+                continue
+            fuente = str(valor.get("source") or valor.get("fuente") or "")
+            justa = valor.get("probabilidad_sin_margen") or valor.get("probabilidad_justa")
+            over = valor.get("over") or valor.get("cuota_over") or valor.get("cuota") or valor.get("odd")
+            under = valor.get("under") or valor.get("cuota_under")
+            try:
+                if justa is not None:
+                    return cuota, float(justa), fuente
+                if over is not None and under is not None:
+                    return cuota, probabilidad_implicita_sin_margen(float(over), float(under)), fuente
+            except (TypeError, ValueError):
+                continue
+    return cuota, None, "Cuota observada sin mercado pareado"
+
+
+def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object], historial: object = None) -> Tuple[float, str, bool, str, int]:
     tipo = market["tipo"]
     local, visitante = _perfiles(partido)
-    n_local, n_visitante = _muestra(local), _muestra(visitante)
-    datos_validos = [n for n in (n_local, n_visitante) if n >= 20]
     p_liga = _prob_liga(partido, market)
+    modelo = ""
+    observaciones_modelo = 0
+    fecha_referencia = _fecha_calibracion(partido)
     if tipo == "goles_over_2_5":
-        porcentajes = [float(p["over25_pct"]) / 100 for p, n in ((local, n_local), (visitante, n_visitante)) if n >= 20 and p.get("over25_pct") is not None]
-        p_equipo = sum(porcentajes) / len(porcentajes) if porcentajes else p_liga
-        motivo = "Frecuencia histórica Over 2.5: {:.1f}%".format(p_equipo * 100)
-        estimada = False
-    elif tipo == "doble_oportunidad_1x":
-        media_local = _numero(local, "prom_goles_casa_10anos", "prom_goles_ponderado") or PROMEDIOS_LIGA[_liga_key(partido)]["goles_local"]
-        media_visitante = _numero(visitante, "prom_goles_fuera_10anos", "prom_goles_ponderado") or PROMEDIOS_LIGA[_liga_key(partido)]["goles_visitante"]
-        p_equipo = probabilidad_doble_oportunidad_1x(media_local, media_visitante)
-        motivo = "Probabilidad 1X con goles esperados {:.2f}-{:.2f}".format(media_local, media_visitante)
+        liga = PROMEDIOS_LIGA[_liga_key(partido)]
+        media_local, media_visitante, detalle_fuerzas, muestras_defensa = fuerzas_goles(
+            partido, local, visitante, liga["goles_local"], liga["goles_visitante"], historial, fecha_referencia,
+        )
+        p_equipo = probabilidad_poisson_over(media_local + media_visitante, 2.5)
+        rho, observaciones_modelo = parametro_dependencia_goles(
+            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"),
+        )
+        dependencia = "dependencia Dixon-Coles rho={:.3f} ({} marcadores)".format(rho, observaciones_modelo) if rho is not None else "Dixon-Coles pendiente de muestra suficiente ({} marcadores)".format(observaciones_modelo)
+        motivo = "Goles esperados {:.2f}-{:.2f}; {} · {}".format(media_local, media_visitante, detalle_fuerzas, dependencia)
+        modelo = "Poisson de goles por ataque/defensa, prior de liga"
         estimada = True
+    elif tipo == "doble_oportunidad_1x":
+        liga = PROMEDIOS_LIGA[_liga_key(partido)]
+        media_local, media_visitante, detalle_fuerzas, _ = fuerzas_goles(
+            partido, local, visitante, liga["goles_local"], liga["goles_visitante"], historial, fecha_referencia,
+        )
+        rho, observaciones_modelo = parametro_dependencia_goles(
+            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"),
+        )
+        p_equipo = probabilidad_1x_dixon_coles(media_local, media_visitante, rho)
+        detalle_dependencia = "Dixon-Coles rho={:.3f}".format(rho) if rho is not None else "independencia provisional ({} marcadores; insuficientes para estimar Dixon-Coles)".format(observaciones_modelo)
+        motivo = "Probabilidad 1X con goles esperados {:.2f}-{:.2f}; {}; {}".format(media_local, media_visitante, detalle_fuerzas, detalle_dependencia)
+        estimada = True
+        modelo = "Marcador conjunto Dixon-Coles sobre fuerzas ofensivas/defensivas"
     else:
-        media = _media_mercado(partido, str(market["clave"]))
-        if media is None:
-            media = float(PROMEDIOS_LIGA[_liga_key(partido)][market["clave"]])
-        p_equipo = probabilidad_poisson_over(media, float(market["linea"]))
+        media_liga = float(PROMEDIOS_LIGA[_liga_key(partido)][market["clave"]])
+        media, muestras_equipos, fuente_media = media_cuenta_jerarquica_equipos(
+            media_liga, historial, str(tipo), partido.get("local_id"), partido.get("local"),
+            partido.get("visitante_id"), partido.get("visitante"), fecha_referencia,
+            str(partido.get("liga") or ""), partido.get("league_id"),
+        )
+        p_equipo, modelo, muestras_liga = probabilidad_over_conteo(
+            media, float(market["linea"]), historial, str(tipo), fecha_referencia, str(partido.get("liga") or ""), partido.get("league_id"),
+        )
+        observaciones_modelo = max(muestras_equipos, muestras_liga)
         fuente = partido.get(str(market["clave"]), {})
         if isinstance(partido.get("analisis"), dict):
             fuente = partido["analisis"].get(str(market["clave"]), fuente)
         dato = fuente.get("dato") if isinstance(fuente, dict) else None
-        motivo = "Media base {:.2f} {}; probabilidad estimada con Poisson".format(media, market["unidad"])
+        motivo = "Media {:.2f} {}; {} con {} resultados de mercado y {} muestras por equipo; {}".format(
+            media, market["unidad"], modelo, muestras_liga, muestras_equipos, fuente_media,
+        )
         if dato:
             motivo += " · {}".format(dato)
         estimada = True
 
-    # Histórico parcial: prior de liga con 30 partidos equivalentes.
-    if n_local >= 20 and n_visitante >= 20 and not (_completo(local) and _completo(visitante)):
-        n_equipo = (n_local + n_visitante) / 2
-        probabilidad = (n_equipo * p_equipo + 30 * p_liga) / (n_equipo + 30)
-        motivo += " · Shrinkage: {} partidos + prior de 30 de liga".format(int(n_equipo))
-    # Si solo un equipo tiene muestra, su estimación pesa 70%; el prior de liga, 30%.
-    elif datos_validos and (n_local < 20 or n_visitante < 20):
-        probabilidad = 0.70 * p_equipo + 0.30 * p_liga
-        motivo += " · Rival con histórico ponderado 70/30 frente al promedio de liga"
-    elif datos_validos:
-        probabilidad = p_equipo
-    else:
-        probabilidad = p_liga
-        motivo = "Promedio de liga aplicado por falta de histórico propio. " + motivo
-        estimada = True
-    return min(1.0, max(0.0, probabilidad)), motivo, estimada
+    probabilidad = p_equipo
+    return min(1.0, max(0.0, probabilidad)), motivo, estimada, modelo, observaciones_modelo
 
 
 def calcular_picks_valor_partido(partido: Dict[str, object], historial: object = None) -> List[Dict[str, object]]:
     # DIFERENCIACIÓN EDGE-LATAM: SIEMPRE MOSTRAR TODO
     candidatos = []
     for market in MERCADOS:
-        calculo = _probabilidad_mercado(partido, market)
-        cuota = _cuota_partido(partido, market)
+        calculo = _probabilidad_mercado(partido, market, historial)
+        cuota, implicita_justa, fuente_cuota = _probabilidad_mercado_cuota(partido, market)
         cuota_estimada = cuota is None
         if cuota is None:
             cuota = CUOTAS_REFERENCIA[market["tipo"]]
-        implicita = 1.0 / cuota
-        probabilidad_base, motivo, probabilidad_estimada = calculo
+        implicita = implicita_justa if implicita_justa is not None else 1.0 / cuota
+        comparacion_estimada = cuota_estimada or implicita_justa is None
+        probabilidad_base, motivo, probabilidad_estimada, modelo, observaciones_modelo = calculo
         probabilidad, observaciones_calibracion, calibracion_activa = calibrar_probabilidad(
             probabilidad_base, str(market["tipo"]), historial, _fecha_calibracion(partido),
         )
@@ -288,14 +341,16 @@ def calcular_picks_valor_partido(partido: Dict[str, object], historial: object =
         edge = probabilidad - implicita
         _, confianza, badge_datos, n_muestra = _datos_usados(partido)
         stake_pct = 0.0
-        if edge >= EDGE_MINIMO:
+        if not comparacion_estimada and edge >= EDGE_MINIMO:
             stake = (edge / (cuota - 1.0)) * FRACCION_KELLY
             stake_pct = min(STAKE_MAXIMO, max(STAKE_MINIMO, stake)) * 100.0
             if confianza == "Baja":
                 stake_pct = min(1.0, stake_pct)
-        tiene_valor = edge is not None and edge >= EDGE_MINIMO
+        # A model edge against a reference price or a vigged single price is provisional.
+        tiene_valor = not comparacion_estimada and edge is not None and edge >= EDGE_MINIMO
         candidatos.append({
             "tipo": market["tipo"],
+            "modelo_version": MODELO_VERSION,
             "mercado": market["etiqueta"],
             "linea": market["linea"],
             "probabilidad_real": probabilidad,
@@ -304,8 +359,12 @@ def calcular_picks_valor_partido(partido: Dict[str, object], historial: object =
             "calibracion_observaciones": observaciones_calibracion,
             "calibracion_activa": calibracion_activa,
             "probabilidad_estimada": probabilidad_estimada,
+            "modelo_probabilidad": modelo,
+            "muestras_modelo_oficiales": observaciones_modelo,
             "probabilidad_implicita": implicita,
             "probabilidad_implicita_pct": implicita * 100.0,
+            "comparacion_estimada": comparacion_estimada,
+            "cuota_fuente": fuente_cuota,
             "edge": edge,
             "edge_pct": edge * 100.0 if edge is not None else None,
             "tiene_valor": tiene_valor,
@@ -344,11 +403,18 @@ def liquidar_picks_finalizados(partido: Dict[str, object], resultado: Optional[D
     estados_finales = {"finalizado", "ft", "finished", "aet", "pen"}
     if estado not in estados_finales and not partido.get("es_finalizado"):
         return
+    if fuente.get("fuente") != "API-Football":
+        for pick in picks:
+            if isinstance(pick, dict):
+                pick["resultado_pick"] = "PENDIENTE"
+                pick["resultado_nota"] = "Esperando resultado oficial API-Football"
+                pick["resultado_estimado"] = False
+                pick.pop("resultado_fuente", None)
+        return
     goles_local = fuente.get("marcador_local", partido.get("goles_local"))
     goles_visitante = fuente.get("marcador_visitante", partido.get("goles_visitante"))
     for pick in picks:
         tipo = pick.get("tipo")
-        liquidacion_estimada = False
         if tipo == "goles_over_2_5" and goles_local is not None and goles_visitante is not None:
             total = float(goles_local) + float(goles_visitante)
             pick["resultado_pick"] = "GANADO" if total > float(pick["linea"]) else "PERDIDO"
@@ -357,10 +423,13 @@ def liquidar_picks_finalizados(partido: Dict[str, object], resultado: Optional[D
             pick["resultado_pick"] = "GANADO" if float(goles_local) >= float(goles_visitante) else "PERDIDO"
             pick["marcador_final"] = "{}-{}".format(goles_local, goles_visitante)
         elif tipo == "doble_oportunidad_1x":
-            probabilidad_1x = promedio_liga_mercado(partido, str(tipo))
-            pick["resultado_pick"] = "GANADO" if probabilidad_1x >= 0.5 else "PERDIDO"
-            pick["probabilidad_estimada_1x"] = probabilidad_1x
-            liquidacion_estimada = True
+            if goles_local is None or goles_visitante is None:
+                pick["resultado_pick"] = "PENDIENTE"
+                pick["resultado_nota"] = "Esperando marcador oficial API-Football"
+                pick["resultado_estimado"] = False
+                continue
+            pick["resultado_pick"] = "GANADO" if float(goles_local) >= float(goles_visitante) else "PERDIDO"
+            pick["marcador_final"] = "{}-{}".format(goles_local, goles_visitante)
         else:
             clave_stats = {
                 "corners_over_8_5": "corners_total",
@@ -373,13 +442,9 @@ def liquidar_picks_finalizados(partido: Dict[str, object], resultado: Optional[D
                 pick["resultado_pick"] = "GANADO" if total > float(pick["linea"]) else "PERDIDO"
                 pick["total_real"] = total
             else:
-                total = promedio_liga_mercado(partido, str(tipo))
-                pick["resultado_pick"] = "GANADO" if total > float(pick["linea"]) else "PERDIDO"
-                pick["total_estimado"] = total
-                liquidacion_estimada = True
-        pick["resultado_fuente"] = "Promedio liga (estimado)" if liquidacion_estimada else "API-Football"
-        if liquidacion_estimada:
-            pick["resultado_estimado"] = True
-            pick["resultado_nota"] = "Liquidado con datos estimados - Confianza Baja"
-        else:
-            pick["resultado_estimado"] = False
+                pick["resultado_pick"] = "PENDIENTE"
+                pick["resultado_nota"] = "Esperando estadística oficial API-Football"
+                pick["resultado_estimado"] = False
+                continue
+        pick["resultado_fuente"] = "API-Football"
+        pick["resultado_estimado"] = False

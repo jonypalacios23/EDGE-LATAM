@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from math import exp
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 
 MIN_MUESTRAS = 100
@@ -15,7 +16,10 @@ VIDA_MEDIA_DIAS = 730.0
 def _fecha(partido: Dict[str, object]) -> Optional[date]:
     texto = str(partido.get("fecha_local") or partido.get("fecha") or "")
     try:
-        return datetime.fromisoformat(texto.replace("Z", "+00:00")).date()
+        fecha = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+        if fecha.tzinfo is not None:
+            fecha = fecha.astimezone(ZoneInfo("America/Bogota"))
+        return fecha.date()
     except ValueError:
         return None
 
@@ -33,7 +37,11 @@ def _observaciones(historial: object, mercado: str) -> List[Tuple[float, int, Op
         for pick in picks:
             if not isinstance(pick, dict) or pick.get("tipo") != mercado:
                 continue
-            if pick.get("resultado_estimado") or pick.get("resultado_pick") not in {"GANADO", "PERDIDO"}:
+            if (
+                pick.get("resultado_estimado") is not False
+                or pick.get("resultado_fuente") not in {"API-Football", "API Football"}
+                or pick.get("resultado_pick") not in {"GANADO", "PERDIDO"}
+            ):
                 continue
             try:
                 probabilidad = float(pick.get("probabilidad_base", pick.get("probabilidad_real")))

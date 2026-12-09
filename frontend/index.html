@@ -161,6 +161,7 @@
     .mercado-prediccion p { margin: 5px 0; }
     .mercado-con-valor { border: 1px solid #b8e0c5; color: #126b32; background: #f0faf3; }
     .mercado-sin-valor { border: 1px solid #d5d8de; color: #626875; background: #f0f1f3; }
+    .comparacion-estimada { color: #795600; font-size: .9rem; font-weight: 650; }
     .resultado-pick { margin-top: 8px !important; font-weight: 750; }
     .panel-historico { margin: 12px 0; padding: 15px; border-radius: 10px; color: #164d2d; background: #e8f6ed; font-weight: 750; }
     .historico-dia { margin: 18px 0 8px; color: #586174; font-size: .95rem; font-weight: 800; }
@@ -456,6 +457,12 @@
       const detalle = document.createElement("p");
       detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Mercado: ${porcentaje(pick.probabilidad_implicita_pct)} · Edge: ${edge > 0 ? "+" : ""}${edge.toFixed(1)}%`;
       tarjeta.appendChild(detalle);
+      if (pick.comparacion_estimada) {
+        const notaCuota = document.createElement("p");
+        notaCuota.className = "comparacion-estimada";
+        notaCuota.textContent = "Comparación estimada: faltan cuotas reales de ambos lados; el Edge no confirma valor.";
+        tarjeta.appendChild(notaCuota);
+      }
 
       if (["GANADO", "PERDIDO"].includes(pick.resultado_pick)) {
         const veredicto = document.createElement("p");
@@ -485,6 +492,7 @@
     function crearPartidoAgrupado(partido) {
       const tarjeta = document.createElement("details");
       tarjeta.className = "partido-card";
+      tarjeta.dataset.refreshKey = clavePartidoUI(partido);
       const encabezado = document.createElement("summary");
       const hora = document.createElement("span");
       hora.className = "hora-partido";
@@ -520,21 +528,51 @@
       return tarjeta;
     }
 
+    function clavePartidoUI(partido) {
+      if (partido.fixture_id != null) return `fixture:${partido.fixture_id}`;
+      return `match:${partido.local_id || partido.local}:${partido.visitante_id || partido.visitante}:${fechaLocalPartido(partido)}`;
+    }
+
     async function cargarPartidosPorLiga() {
       if (cargandoListaHoy) return;
       cargandoListaHoy = true;
-      listaApuestasHoy.replaceChildren();
       try {
         const respuesta = await fetch(apiUrl(`/api/partidos?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
         if (!respuesta.ok) throw new Error(datos.detail || "No se pudo cargar la lista.");
+        listaApuestasHoy.querySelector("#error-lista")?.remove();
         const todos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const hoy = hoyLocal();
         const partidos = todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
+        const firma = JSON.stringify(partidos.map((partido) => ({
+          id: clavePartidoUI(partido),
+          liga: nombreLigaVisible(partido),
+          estado: etiquetaEstadoPartido(partido),
+          marcador: partido.resultado_real
+            ? [partido.resultado_real.marcador_local, partido.resultado_real.marcador_visitante, partido.resultado_real.minuto]
+            : [partido.goles_local, partido.goles_visitante],
+          picks: (partido.picks_valor || []).map((pick) => [
+            pick.tipo, pick.tiene_valor, pick.edge_pct, pick.probabilidad_real_pct,
+            pick.probabilidad_implicita_pct, pick.resultado_pick, pick.total_real,
+            pick.total_estimado, pick.resultado_estimado, pick.comparacion_estimada,
+          ]),
+        })));
         const totalMercados = partidos.reduce((suma, p) => suma + (Array.isArray(p.picks_valor) ? p.picks_valor.length : 0), 0);
         const picksVerdes = partidos.reduce((suma, p) => suma + (p.picks_valor || []).filter((pick) => pick.tiene_valor).length, 0);
         const partidosConValor = partidos.filter((p) => (p.picks_valor || []).some((pick) => pick.tiene_valor)).length;
         bannerValor.textContent = `${partidos.length} partidos hoy · ${partidosConValor} partidos con valor · ${picksVerdes} de ${totalMercados} mercados recomendados`;
+        if (firma === firmaListaHoy) return;
+        const listaYaRenderizada = firmaListaHoy !== null;
+        const estadoAbierto = new Set(
+          [...listaApuestasHoy.querySelectorAll("details[data-refresh-key][open]")]
+            .map((detalle) => detalle.dataset.refreshKey)
+        );
+        const elementoEnfocado = document.activeElement instanceof HTMLElement
+          ? document.activeElement.closest("#lista_apuestas_hoy details[data-refresh-key]")
+          : null;
+        const claveEnfocada = elementoEnfocado?.dataset.refreshKey;
+        const scrollAntes = window.scrollY;
+        const fragmento = document.createDocumentFragment();
         const grupos = new Map();
         partidos.forEach((partido) => {
           const liga = nombreLigaVisible(partido);
@@ -548,7 +586,8 @@
           const mercadosValor = juegos.reduce((suma, juego) => suma + (juego.picks_valor || []).filter((pick) => pick.tiene_valor).length, 0);
           const grupo = document.createElement("details");
           grupo.className = "liga-grupo";
-          if (indice === 0) grupo.open = true;
+          grupo.dataset.refreshKey = `league:${liga}`;
+          grupo.open = listaYaRenderizada ? estadoAbierto.has(grupo.dataset.refreshKey) : indice === 0;
           const resumen = document.createElement("summary");
           resumen.textContent = `${liga} · ${juegos.length} ${juegos.length === 1 ? "partido" : "partidos"} · ${conValor} con oportunidad (${mercadosValor} mercados)`;
           grupo.appendChild(resumen);
@@ -556,26 +595,41 @@
           contenido.className = "liga-contenido";
           juegos.forEach((partido) => contenido.appendChild(crearPartidoAgrupado(partido)));
           grupo.appendChild(contenido);
-          listaApuestasHoy.appendChild(grupo);
+          fragmento.appendChild(grupo);
         });
         if (!partidos.length) {
           const vacio = document.createElement("li");
           vacio.textContent = "No hay partidos programados para hoy.";
-          listaApuestasHoy.appendChild(vacio);
+          fragmento.appendChild(vacio);
+        }
+        listaApuestasHoy.replaceChildren(fragmento);
+        listaApuestasHoy.querySelectorAll("details.partido-card[data-refresh-key]").forEach((detalle) => {
+          detalle.open = estadoAbierto.has(detalle.dataset.refreshKey);
+        });
+        firmaListaHoy = firma;
+        if (listaYaRenderizada) window.scrollTo({ top: scrollAntes, behavior: "auto" });
+        if (claveEnfocada) {
+          const reemplazo = [...listaApuestasHoy.querySelectorAll("details[data-refresh-key]")]
+            .find((detalle) => detalle.dataset.refreshKey === claveEnfocada);
+          reemplazo?.querySelector("summary")?.focus({ preventScroll: true });
         }
       } catch (error) {
         console.error("Error al cargar partidos:", error);
         bannerValor.textContent = "No se pudo actualizar la lista de partidos.";
-        const aviso = document.createElement("li");
-        aviso.textContent = "Intenta actualizar en unos minutos.";
-        listaApuestasHoy.appendChild(aviso);
+        if (!listaApuestasHoy.querySelector("#error-lista")) {
+          const aviso = document.createElement("li");
+          aviso.id = "error-lista";
+          aviso.textContent = "Intenta actualizar en unos minutos.";
+          listaApuestasHoy.appendChild(aviso);
+        }
       } finally {
         cargandoListaHoy = false;
       }
     }
 
     async function cargarHistorico() {
-      listaHistorico.replaceChildren();
+      if (cargandoHistorico) return;
+      cargandoHistorico = true;
       try {
         const respuesta = await fetch(apiUrl(`/api/historico?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
@@ -584,10 +638,21 @@
         const resumen = datos.resumen || {};
         const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
         resumenHistorico.textContent = `Resultados confirmados: ${resumen.ganados || 0} ganados · ${resumen.perdidos || 0} perdidos · ${acierto} de acierto. ${resumen.picks_estimados || 0} veredictos provisionales.`;
+        const firma = JSON.stringify(partidos.map((partido) => [
+          partido.fixture_id, partido.local, partido.visitante, partido.fecha_local,
+          partido.marcador_final, (partido.picks_valor || []).map((pick) => [
+            pick.tipo, pick.resultado_pick, pick.resultado_estimado, pick.total_real, pick.total_estimado,
+          ]),
+        ]));
+        if (firma === firmaHistorico) return;
+        const scrollAntes = window.scrollY;
+        const fragmento = document.createDocumentFragment();
         if (!partidos.length) {
           const vacio = document.createElement("li");
           vacio.textContent = "Los partidos y sus resultados aparecerán aquí al finalizar.";
-          listaHistorico.appendChild(vacio);
+          fragmento.appendChild(vacio);
+          listaHistorico.replaceChildren(fragmento);
+          firmaHistorico = firma;
           return;
         }
         let diaActual = "";
@@ -598,7 +663,7 @@
             const fecha = document.createElement("li");
             fecha.className = "historico-dia";
             fecha.textContent = new Intl.DateTimeFormat("es-CO", { dateStyle: "long", timeZone: "America/Bogota" }).format(new Date(`${dia}T12:00:00-05:00`));
-            listaHistorico.appendChild(fecha);
+            fragmento.appendChild(fecha);
           }
           const elemento = document.createElement("li");
           const tarjeta = document.createElement("article");
@@ -613,11 +678,16 @@
             tarjeta.appendChild(linea);
           });
           elemento.appendChild(tarjeta);
-          listaHistorico.appendChild(elemento);
+          fragmento.appendChild(elemento);
         });
+        listaHistorico.replaceChildren(fragmento);
+        firmaHistorico = firma;
+        window.scrollTo({ top: scrollAntes, behavior: "auto" });
       } catch (error) {
         console.error("Error al cargar histórico:", error);
         resumenHistorico.textContent = "No se pudo cargar el registro histórico.";
+      } finally {
+        cargandoHistorico = false;
       }
     }
 
@@ -663,16 +733,20 @@
 
     let intervaloListaHoy = null;
     let cargandoListaHoy = false;
+    let cargandoHistorico = false;
+    let firmaListaHoy = null;
+    let firmaHistorico = null;
 
     function iniciarActualizacionListaHoy() {
       if (intervaloListaHoy !== null) return;
       intervaloListaHoy = window.setInterval(() => {
-        if (!document.hidden && !cargandoListaHoy) {
-          cargarListaHoy().then(() => {
-            if (!document.querySelector("#vista_historico").hidden) cargarHistorico();
-          });
+        if (document.hidden) return;
+        if (!document.querySelector("#vista_hoy").hidden) {
+          cargarListaHoy();
+        } else if (!document.querySelector("#vista_historico").hidden) {
+          cargarListaHoy().then(cargarHistorico);
         }
-      }, 300000);
+      }, 60000);
     }
 
     function detenerActualizacionListaHoy() {

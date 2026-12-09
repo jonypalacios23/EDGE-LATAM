@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from api_football import (
     _sum_stat,
+    _parse_odds,
     buscar_resultado_por_ids,
     obtener_resultados_partidos,
     _fixture_to_result,
@@ -75,6 +77,91 @@ def probar_fixture_y_coincidencia():
     assert result["fixture_id"] == 12345
     assert buscar_resultado_por_ids(1111, 1120, [result]) == result
     assert buscar_resultado_por_ids(1111, 1460, [result]) is None
+
+
+def probar_odds_reales_sin_vig_por_mercado():
+    payload = {"response": [{"bookmakers": [{"name": "Casa de prueba", "bets": [
+        {"name": "Goals Over/Under", "values": [
+            {"value": "Over 2.5", "odd": "2.10", "handicap": "2.5"},
+            {"value": "Under 2.5", "odd": "1.75", "handicap": "2.5"},
+        ]},
+        {"name": "Corners Over/Under", "values": [
+            {"value": "Over 8.5", "odd": "1.95", "handicap": "8.5"},
+            {"value": "Under 8.5", "odd": "1.85", "handicap": "8.5"},
+        ]},
+        {"name": "Match Winner", "values": [
+            {"value": "Home", "odd": "2.0"}, {"value": "Draw", "odd": "3.2"}, {"value": "Away", "odd": "3.8"},
+        ]},
+        {"name": "Double Chance", "values": [
+            {"value": "Home/Draw", "odd": "1.25"}, {"value": "Draw/Away", "odd": "1.75"},
+        ]},
+    ]}]}]}
+    parsed = _parse_odds(payload)
+    assert set(parsed) == {"goles_over_2_5", "corners_over_8_5", "doble_oportunidad_1x"}, parsed
+    goles = parsed["goles_over_2_5"]
+    assert goles["over"] == 2.10 and goles["under"] == 1.75
+    assert abs(goles["probabilidad_sin_margen"] - ((1 / 2.10) / (1 / 2.10 + 1 / 1.75))) < 1e-9
+    assert parsed["doble_oportunidad_1x"]["over"] == 1.25
+    assert 0 < parsed["doble_oportunidad_1x"]["probabilidad_sin_margen"] < 1
+
+
+def probar_endpoint_conecta_odds_y_marca_estimacion():
+    from main import obtener_partidos_api
+
+    partido = {
+        "fixture_id": 444,
+        "fecha": (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(),
+        "local": "Local", "visitante": "Visitante", "local_id": 10, "visitante_id": 20,
+        "liga": "Primera A", "league_id": 239, "estado": "NS", "resultado_real": None,
+        "analisis_10anos_local": {}, "analisis_10anos_vis": {},
+    }
+    cuotas = {
+        "goles_over_2_5": {
+            "over": 2.1, "under": 1.7, "probabilidad_sin_margen": (1 / 2.1) / (1 / 2.1 + 1 / 1.7), "source": "Book",
+        }
+    }
+    with patch("main.obtener_cartelera_diaria", return_value=[partido]), \
+         patch("main.read_history", return_value=({"partidos": []}, None)), \
+         patch("main.obtener_resultados_partidos", return_value=[]), \
+         patch("main.obtener_resultado_por_fixture_id", return_value=None), \
+         patch("main.obtener_cuotas_fixture", return_value=cuotas) as consultar_cuotas, \
+         patch("main._guardar_historico"):
+        respuesta = obtener_partidos_api()
+    consultar_cuotas.assert_called_once_with(444)
+    picks = respuesta["partidos"][0]["picks_valor"]
+    goles = next(pick for pick in picks if pick["tipo"] == "goles_over_2_5")
+    corners = next(pick for pick in picks if pick["tipo"] == "corners_over_8_5")
+    assert not goles["comparacion_estimada"] and goles["cuota_fuente"] == "Book"
+    assert corners["comparacion_estimada"] and not corners["tiene_valor"]
+
+
+def probar_reutiliza_odds_guardadas_entre_instancias():
+    from main import obtener_partidos_api
+
+    partido = {
+        "fixture_id": 445,
+        "fecha": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+        "local": "Local", "visitante": "Visitante", "local_id": 10, "visitante_id": 20,
+        "liga": "Primera A", "league_id": 239, "estado": "NS", "resultado_real": None,
+        "analisis_10anos_local": {}, "analisis_10anos_vis": {},
+    }
+    odds = {
+        "_meta": {"capturada_en": datetime.now(timezone.utc).isoformat(), "api_ok": True},
+        "goles_over_2_5": {
+            "over": 2.1, "under": 1.7, "probabilidad_sin_margen": (1 / 2.1) / (1 / 2.1 + 1 / 1.7), "source": "Book",
+        },
+    }
+    historico = {"partidos": [{"fixture_id": 445, "odds": odds}]}
+    with patch("main.obtener_cartelera_diaria", return_value=[partido]), \
+         patch("main.read_history", return_value=(historico, None)), \
+         patch("main.obtener_resultados_partidos", return_value=[]), \
+         patch("main.obtener_resultado_por_fixture_id", return_value=None), \
+         patch("main.obtener_cuotas_fixture") as consultar_cuotas, \
+         patch("main._guardar_historico"):
+        respuesta = obtener_partidos_api()
+    consultar_cuotas.assert_not_called()
+    goles = next(pick for pick in respuesta["partidos"][0]["picks_valor"] if pick["tipo"] == "goles_over_2_5")
+    assert not goles["comparacion_estimada"]
 
 
 def probar_consulta_por_team_id_y_fecha_corta():
@@ -159,6 +246,9 @@ def main():
         ("Estadísticas vacías quedan sin total", probar_no_hay_total_si_statistics_vacio),
         ("Liquida por estadísticas; ignora el marcador", probar_liquidacion_usa_estadisticas_y_no_marcador),
         ("Reconoce el fixture y sus equipos", probar_fixture_y_coincidencia),
+        ("Lee cuotas pareadas y quita el margen del mercado", probar_odds_reales_sin_vig_por_mercado),
+        ("Conecta cuotas del backend y etiqueta mercados sin precio pareado", probar_endpoint_conecta_odds_y_marca_estimacion),
+        ("Reutiliza cuotas persistidas después de un arranque frío", probar_reutiliza_odds_guardadas_entre_instancias),
         ("Consulta fixtures por ID y fecha YYYY-MM-DD", probar_consulta_por_team_id_y_fecha_corta),
         ("Sin coincidencia conserva pronóstico e histórico", probar_sin_coincidencia_conserva_prediccion_guardada),
         ("Lee la clave del entorno o del .env local", probar_api_key_desde_entorno_o_env_local),
