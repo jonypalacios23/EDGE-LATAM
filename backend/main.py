@@ -695,6 +695,45 @@ def obtener_historico() -> Dict[str, object]:
     }
 
 
+@app.get("/api/cron/actualizar-partidos", include_in_schema=False)
+def actualizar_partidos_automaticamente(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> Dict[str, object]:
+    """Refresh fixtures and persist settlements when no browser is open.
+
+    Vercel Cron calls this endpoint on a schedule. The bearer token keeps the
+    update route from being triggered by arbitrary public requests.
+    """
+    _load_root_env()
+    secreto = os.environ.get("CRON_SECRET")
+    if not secreto:
+        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
+    esperado = "Bearer {}".format(secreto)
+    if not authorization or not hmac.compare_digest(authorization, esperado):
+        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
+
+    datos = obtener_partidos_api()
+    partidos = datos.get("partidos", []) if isinstance(datos, dict) else []
+    finalizados = [
+        partido for partido in partidos
+        if isinstance(partido, dict) and partido.get("es_finalizado")
+    ]
+    picks = [
+        pick for partido in partidos if isinstance(partido, dict)
+        for pick in partido.get("picks_valor", []) if isinstance(pick, dict)
+    ]
+    return {
+        "ok": not bool(datos.get("error_api")),
+        "ejecutado_en": datetime.now(ZoneInfo("America/Bogota")).isoformat(timespec="seconds"),
+        "partidos_procesados": len(partidos),
+        "partidos_finalizados": len(finalizados),
+        "mercados_liquidados": sum(
+            1 for pick in picks if pick.get("resultado_pick") in {"GANADO", "PERDIDO"}
+        ),
+        "error_api": bool(datos.get("error_api")),
+    }
+
+
 class AnalisisCornersRequest(BaseModel):
     promedio_local: float = Field(ge=0)
     promedio_visitante: float = Field(ge=0)
