@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hmac
 import os
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional, Union
@@ -92,9 +93,86 @@ def obtener_metricas_admin(
         raise HTTPException(status_code=503, detail="El histórico no está disponible temporalmente.")
     partidos = [partido for partido in partidos if isinstance(partido, dict) and partido_en_liga_habilitada(partido)]
     resumen = resumir_evidencia(partidos)
+    resumen["mercados"] = _completar_ligas_panel(resumen.get("mercados", []))
     resumen["persistencia"] = "vercel_blob" if _blob_configured() else "archivo_local"
     resumen["datos_historicos"] = len(partidos)
+    resumen["ligas_configuradas"] = _cantidad_ligas_configuradas()
+    ultimo_calculo = payload.get("evaluacion_automatica") if isinstance(payload, dict) else None
+    resumen["evaluacion_automatica"] = ultimo_calculo if isinstance(ultimo_calculo, dict) else None
     return resumen
+
+
+_ETIQUETAS_MERCADO_ADMIN = {
+    "corners_over_8_5": "Córners · Más de 8.5",
+    "goles_over_2_5": "Goles · Más de 2.5",
+    "tarjetas_over_4_5": "Tarjetas · Más de 4.5",
+    "tiros_over_8_5": "Tiros a puerta · Más de 8.5",
+    "doble_oportunidad_1x": "Doble oportunidad · 1X",
+}
+
+
+def _clave_admin(valor: object) -> str:
+    texto = unicodedata.normalize("NFKD", str(valor or "").casefold())
+    texto = "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+    return " ".join(texto.replace("-", " ").split())
+
+
+def _configuracion_ligas_admin() -> list:
+    ruta = Path(__file__).resolve().parent / "ligas_habilitadas.json"
+    try:
+        contenido = json.loads(ruta.read_text(encoding="utf-8"))
+        return [fila for fila in contenido.get("ligas_habilitadas", []) if isinstance(fila, dict)]
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+
+
+def _cantidad_ligas_configuradas() -> int:
+    return len(_configuracion_ligas_admin())
+
+
+def _completar_ligas_panel(mercados: object) -> list:
+    """Keep every configured competition visible, including those still collecting data."""
+    filas = mercados if isinstance(mercados, list) else []
+    resultado = []
+    tipos = tuple(_ETIQUETAS_MERCADO_ADMIN)
+    for liga in _configuracion_ligas_admin():
+        pais = _clave_admin(liga.get("pais"))
+        nombres = {
+            _clave_admin(liga.get("liga_api")),
+            _clave_admin(liga.get("liga_app")),
+        }
+        nombres.discard("")
+        visible = liga.get("nombre_visible") or liga.get("liga_app") or liga.get("liga_api") or "Liga"
+        for tipo in tipos:
+            coincidentes = [
+                fila for fila in filas
+                if isinstance(fila, dict)
+                and fila.get("mercado") == tipo
+                and _clave_admin(fila.get("pais")) == pais
+                and _clave_admin(fila.get("liga")) in nombres
+            ]
+            if coincidentes:
+                for fila in coincidentes:
+                    salida = dict(fila)
+                    salida["liga"] = visible
+                    salida["pais"] = liga.get("pais", "")
+                    salida["mercado"] = _ETIQUETAS_MERCADO_ADMIN[tipo]
+                    resultado.append(salida)
+            else:
+                resultado.append({
+                    "liga": visible,
+                    "pais": liga.get("pais", ""),
+                    "mercado": _ETIQUETAS_MERCADO_ADMIN[tipo],
+                    "version_modelo": "—",
+                    "partidos_finalizados_oficiales": 0,
+                    "resultados_estimados_ignorados": 0,
+                    "n_picks_con_cuotas_reales": 0,
+                    "estado_evidencia": "RECOPILANDO",
+                    "motivo_estado": "La liga está habilitada; aparecerán métricas cuando se registren pronósticos y resultados oficiales.",
+                    "es_suficiente_para_declarar_edge": False,
+                    "datos_disponibles": False,
+                })
+    return sorted(resultado, key=lambda fila: (_clave_admin(fila.get("liga")), str(fila.get("mercado", ""))))
 
 
 def _ruta_historico() -> Path:
@@ -264,7 +342,8 @@ def _guardar_historico(partidos: list) -> None:
     if not cambio:
         return
     try:
-        write_history({"partidos": list(por_clave.values())}, ruta, expected_etag=etag)
+        contenido["partidos"] = list(por_clave.values())
+        write_history(contenido, ruta, expected_etag=etag)
     except Exception as error:
         print("No se pudo guardar el histórico persistente:", error)
 
@@ -889,6 +968,46 @@ def actualizar_partidos_automaticamente(
             1 for pick in picks if pick.get("resultado_pick") in {"GANADO", "PERDIDO"}
         ),
         "error_api": bool(datos.get("error_api")),
+    }
+
+
+@app.get("/api/cron/evaluar-modelo", include_in_schema=False)
+def evaluar_modelo_automaticamente(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> Dict[str, object]:
+    """Recompute forward-only market metrics after fixtures/results are refreshed."""
+    _load_root_env()
+    secreto = os.environ.get("CRON_SECRET")
+    if not secreto:
+        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
+    esperado = "Bearer {}".format(secreto)
+    if not authorization or not hmac.compare_digest(authorization, esperado):
+        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
+    try:
+        historial, etag = read_history(_ruta_historico())
+        partidos = historial.get("partidos", []) if isinstance(historial, dict) else []
+        partidos = [
+            partido for partido in partidos
+            if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+        ]
+        informe = resumir_evidencia(partidos)
+        informe["evaluado_en"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        informe["metodo"] = "Evaluación prospectiva: captura prepartido inmutable, resultado oficial y cuota real de cierre cuando está disponible."
+        contenido = historial if isinstance(historial, dict) else {"partidos": []}
+        contenido["evaluacion_automatica"] = informe
+        write_history(contenido, _ruta_historico(), expected_etag=etag)
+    except Exception as error:
+        print("No se pudo ejecutar o guardar la evaluación automática:", error)
+        raise HTTPException(status_code=503, detail="La evaluación automática no pudo guardarse.")
+    return {
+        "ok": True,
+        "evaluado_en": informe["evaluado_en"],
+        "partidos_evaluados": len(partidos),
+        "mercados_evaluados": len(informe.get("mercados", [])),
+        "cierres_con_cuotas_reales": sum(
+            int(item.get("n_picks_con_cuotas_reales") or 0)
+            for item in informe.get("mercados", []) if isinstance(item, dict)
+        ),
     }
 
 

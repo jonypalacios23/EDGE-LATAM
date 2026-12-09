@@ -1,0 +1,14 @@
+Evaluación automática EDGE LATAM
+
+El workflow de GitHub Actions corre cada 15 minutos. Captura pronósticos y cuotas antes del partido, actualiza resultados oficiales, calcula las métricas fuera de muestra y las guarda con el histórico.
+
+Configuración inicial requerida:
+1. En GitHub abre el repositorio EDGE-LATAM.
+2. Ve a Settings > Secrets and variables > Actions > New repository secret.
+3. Crea el secreto CRON_SECRET con el mismo valor configurado en Vercel para CRON_SECRET. No lo pongas en el código ni en el chat.
+4. Ve a Actions y habilita los workflows si GitHub los dejó desactivados.
+5. Ejecuta una vez “EDGE LATAM · Captura y evaluación automática” con Run workflow para verificarlo. Después quedará programado cada 15 minutos.
+
+EDGE_BASE_URL es opcional. Si el dominio cambia, créala como variable de Actions con la URL de producción, por ejemplo https://edge-latam.vercel.app.
+
+En Control Interno, cada mercado muestra resultados oficiales, Brier del modelo, comparación con Brier del mercado, métricas de decisión y ROI cuando hay cuotas reales de cierre pareadas. El panel también informa cuándo se ejecutó la última evaluación automática. Las cuotas estimadas no cuentan como cuotas de cierre reales.

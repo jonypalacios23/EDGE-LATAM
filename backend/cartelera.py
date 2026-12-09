@@ -21,7 +21,8 @@ ZONA_LOCAL = ZoneInfo("America/Bogota")
 
 def _normalizar(texto: object) -> str:
     valor = unicodedata.normalize("NFKD", str(texto or "").casefold())
-    return "".join(caracter for caracter in valor if not unicodedata.combining(caracter)).strip()
+    valor = "".join(caracter for caracter in valor if not unicodedata.combining(caracter))
+    return " ".join(valor.replace("-", " ").split())
 
 
 def partido_en_liga_habilitada(partido: Dict[str, object]) -> bool:

@@ -1,0 +1,63 @@
+name: EDGE LATAM · Captura y evaluación automática
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-latam-evaluacion-automatica
+  cancel-in-progress: false
+
+jobs:
+  actualizar-y-evaluar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validar configuración
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRON_SECRET" ]; then
+            echo "Falta configurar el secreto CRON_SECRET en GitHub Actions."
+            exit 1
+          fi
+
+      - name: Capturar pronósticos prepartido y cuotas
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
+          curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${base%/}/api/cron/capturar-prepartido"
+
+      - name: Actualizar marcadores y liquidar mercados oficiales
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
+          respuesta="$(curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${base%/}/api/cron/actualizar-partidos")"
+          echo "$respuesta"
+          echo "$respuesta" | jq -e '.ok == true' >/dev/null
+
+      - name: Evaluar pronósticos fuera de muestra
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
+          curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${base%/}/api/cron/evaluar-modelo"

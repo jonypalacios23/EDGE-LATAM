@@ -217,11 +217,15 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                     snapshots_por_tipo.setdefault(str(mercado.get("tipo")), []).append({
                         **mercado, "capturado_en": capturado,
                         "modelo_version": snapshot.get("modelo_version"),
+                        "tipo_captura": snapshot.get("tipo_captura"),
                     })
         for tipo in MERCADOS_EVALUABLES:
             snapshots = snapshots_por_tipo.get(tipo, [])
             snapshots.sort(key=lambda snap: str(snap.get("capturado_en") or ""))
-            snapshot_final = snapshots[-1] if snapshots else None
+            cierres = [snap for snap in snapshots if snap.get("tipo_captura") == "cierre_prepartido_15m"]
+            # Score the latest closing-window forecast once per fixture/market.
+            # Early recommendations remain auditable but are not closing-price observations.
+            snapshot_final = cierres[-1] if cierres else (snapshots[-1] if snapshots else None)
             picks = partido.get("picks_valor", [])
             pick_actual = next((p for p in picks if isinstance(p, dict) and p.get("tipo") == tipo), None) if isinstance(picks, list) else None
             version = str(
@@ -233,8 +237,10 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
             clave = (clave_liga, tipo + ":" + version)
             grupo = grupos.setdefault(clave, {
                 "liga": liga, "league_id": int(liga_id) if liga_id.isdigit() else None,
+                "pais": str(partido.get("pais") or ""),
                 "mercado": tipo, "version_modelo": version, "partidos_finalizados_oficiales": 0,
                 "resultados_estimados_ignorados": 0, "pendientes_sin_resultado": 0,
+                "capturas_cierre_prepartido_evaluadas": 0,
                 "pronosticos_validacion": [], "pronosticos_legacy": 0,
                 "pronosticos_pareados": [], "decisiones": [],
             })
@@ -243,6 +249,8 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                     grupo["resultados_estimados_ignorados"] += 1
                 elif tipo in resultados:
                     grupo["partidos_finalizados_oficiales"] += 1
+                    if snapshot_final and snapshot_final.get("tipo_captura") == "cierre_prepartido_15m":
+                        grupo["capturas_cierre_prepartido_evaluadas"] += 1
                     prob = (snapshot_final or {}).get(
                         "probabilidad_modelo",
                         pick_actual.get("probabilidad_base"),
@@ -257,7 +265,10 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                         pass
             else:
                 grupo["pendientes_sin_resultado"] += 1
-            exactos = [snap for snap in snapshots if snap.get("cuotas_reales_pareadas") is True]
+            exactos = [
+                snap for snap in cierres
+                if snap.get("cuotas_reales_pareadas") is True
+            ]
             if exactos and tipo in resultados:
                 snap = exactos[-1]
                 try:
