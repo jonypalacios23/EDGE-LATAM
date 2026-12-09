@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 if __package__:
     from .calibracion import metricas_calibracion
+    from .calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from .evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from .api_football import (
         buscar_resultado_por_ids,
@@ -22,7 +23,7 @@ if __package__:
         obtener_resultado_por_fixture_id,
         obtener_resultados_partidos,
     )
-    from .cartelera import obtener_cartelera_diaria
+    from .cartelera import obtener_cartelera_diaria, partido_en_liga_habilitada
     from .historico_storage import _blob_configured, _load_root_env, read_history, write_history
     from .corners import analizar_corners
     from .goles import analizar_goles
@@ -32,6 +33,7 @@ if __package__:
     from .valor import liquidar_picks_finalizados, seleccionar_picks_dia
 else:
     from calibracion import metricas_calibracion
+    from calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from api_football import (
         buscar_resultado_por_ids,
@@ -39,7 +41,7 @@ else:
         obtener_resultado_por_fixture_id,
         obtener_resultados_partidos,
     )
-    from cartelera import obtener_cartelera_diaria
+    from cartelera import obtener_cartelera_diaria, partido_en_liga_habilitada
     from historico_storage import _blob_configured, _load_root_env, read_history, write_history
     from corners import analizar_corners
     from goles import analizar_goles
@@ -87,9 +89,10 @@ def obtener_metricas_admin(
     except Exception as error:
         print("No se pudo cargar histórico para el panel interno:", error)
         raise HTTPException(status_code=503, detail="El histórico no está disponible temporalmente.")
+    partidos = [partido for partido in partidos if isinstance(partido, dict) and partido_en_liga_habilitada(partido)]
     resumen = resumir_evidencia(partidos)
     resumen["persistencia"] = "vercel_blob" if _blob_configured() else "archivo_local"
-    resumen["datos_historicos"] = len(partidos) if isinstance(partidos, list) else 0
+    resumen["datos_historicos"] = len(partidos)
     return resumen
 
 
@@ -135,7 +138,7 @@ def _cuotas_cache_vigente(cuotas: object) -> bool:
 
 
 def _guardar_historico(partidos: list) -> None:
-    """Persist original predictions and update settlements as results arrive."""
+    """Persist first/closing pre-match snapshots and update settlements as results arrive."""
     ruta = _ruta_historico()
     try:
         contenido, etag = read_history(ruta)
@@ -153,7 +156,27 @@ def _guardar_historico(partidos: list) -> None:
         clave = _clave_partido(partido)
         anterior = por_clave.get(clave)
         anterior_json = json.dumps(anterior, ensure_ascii=False, sort_keys=True) if anterior else None
-        snapshot = crear_snapshot(partido)
+        predicciones = list(anterior.get("predicciones", [])) if anterior and isinstance(anterior.get("predicciones"), list) else []
+        tipos_captura = {
+            str(item.get("tipo_captura"))
+            for item in predicciones if isinstance(item, dict) and item.get("pre_partido") is True
+        }
+        # Legacy pre-match snapshots count as the first suggestion.
+        if any(
+            isinstance(item, dict) and item.get("pre_partido") is True and not item.get("tipo_captura")
+            for item in predicciones
+        ):
+            tipos_captura.add("primera_sugerencia")
+        capturas = []
+        if partido.get("captura_habilitada") is False:
+            capturas = []
+        elif partido.get("captura_cierre_prepartido"):
+            if "primera_sugerencia" not in tipos_captura:
+                capturas.append("primera_sugerencia")
+            if "cierre_prepartido_15m" not in tipos_captura:
+                capturas.append("cierre_prepartido_15m")
+        elif "primera_sugerencia" not in tipos_captura:
+            capturas.append("primera_sugerencia")
         actual = {
             "fixture_id": partido.get("fixture_id"),
             "local_id": partido.get("local_id"),
@@ -174,15 +197,20 @@ def _guardar_historico(partidos: list) -> None:
             "odds": partido.get("odds", {}),
             "picks_valor": partido.get("picks_valor", []),
         }
-        predicciones = list(anterior.get("predicciones", [])) if anterior and isinstance(anterior.get("predicciones"), list) else []
-        if snapshot and not any(
-            isinstance(item, dict) and item.get("snapshot_id") == snapshot.get("snapshot_id")
-            for item in predicciones
-        ):
-            predicciones.append(snapshot)
-            # Keep a bounded audit trail per fixture while preserving original and latest states.
-            if len(predicciones) > 60:
-                predicciones = predicciones[:1] + predicciones[-59:]
+        for tipo_captura in capturas:
+            snapshot = crear_snapshot(partido, tipo_captura=tipo_captura)
+            if snapshot and snapshot.get("pre_partido") and not any(
+                isinstance(item, dict) and item.get("snapshot_id") == snapshot.get("snapshot_id")
+                for item in predicciones
+            ):
+                predicciones.append(snapshot)
+        # Keep a bounded audit trail per fixture while preserving original and closing snapshots.
+        if len(predicciones) > 60:
+            importantes = [
+                item for item in predicciones
+                if isinstance(item, dict) and item.get("tipo_captura") in {"primera_sugerencia", "cierre_prepartido_15m"}
+            ]
+            predicciones = importantes + [item for item in predicciones if item not in importantes][-60 + len(importantes):]
         actual["predicciones"] = predicciones
         if anterior:
             picks_anteriores = {
@@ -344,17 +372,22 @@ def obtener_partidos_hoy(
         with ruta_partidos.open("r", encoding="utf-8") as archivo:
             datos = json.load(archivo)
         if isinstance(datos, dict) and isinstance(datos.get("partidos"), list):
+            datos["partidos"] = [
+                partido for partido in datos["partidos"]
+                if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+            ]
             if local and visitante:
                 datos["partidos"] = [
-                    partido
-                    for partido in datos["partidos"]
-                    if isinstance(partido, dict)
-                    and str(partido.get("local", "")).casefold() == local.casefold()
+                    partido for partido in datos["partidos"]
+                    if str(partido.get("local", "")).casefold() == local.casefold()
                     and str(partido.get("visitante", "")).casefold() == visitante.casefold()
                 ]
             error_api = False
             try:
-                partidos_api = [partido for partido in datos["partidos"] if isinstance(partido, dict)]
+                partidos_api = [
+                    partido for partido in datos["partidos"]
+                    if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+                ]
                 resultados_api = obtener_resultados_partidos(partidos_api)
                 error_api = False
             except Exception as error:
@@ -415,7 +448,10 @@ def obtener_partidos_api() -> Dict[str, object]:
         except Exception as error:
             print("Error cargando cartelera diaria; usando el archivo manual:", error)
         if not cartelera_actualizada:
-            partidos = [partido for partido in datos["partidos"] if isinstance(partido, dict)]
+            partidos = [
+                partido for partido in datos["partidos"]
+                if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+            ]
             try:
                 resultados_api = obtener_resultados_partidos(partidos)
                 datos["error_api"] = False
@@ -432,6 +468,7 @@ def obtener_partidos_api() -> Dict[str, object]:
             previos_manuales = [
                 partido for partido in datos["partidos"]
                 if isinstance(partido, dict)
+                and partido_en_liga_habilitada(partido)
                 and _fecha_local_partido(partido) < hoy.isoformat()
                 and _clave_partido(partido) not in {_clave_partido(p) for p in partidos}
             ]
@@ -600,6 +637,10 @@ def obtener_partidos_api() -> Dict[str, object]:
         except Exception as error:
             print("No se pudo cargar histórico para calibrar probabilidades:", error)
             historial_calibracion = {"partidos": []}
+        historial_calibracion["partidos"] = [
+            partido for partido in historial_calibracion.get("partidos", [])
+            if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+        ]
         historico_por_fixture = {
             str(anterior.get("fixture_id")): anterior
             for anterior in historial_calibracion.get("partidos", [])
@@ -639,11 +680,29 @@ def obtener_partidos_api() -> Dict[str, object]:
         for partido in partidos:
             if partido.get("es_finalizado"):
                 liquidar_picks_finalizados(partido, partido.get("resultado_real"))
+        # New active fixtures are eligible only when this league has
+        # demonstrated reliable provider-confirmed settlement coverage per market.
+        cobertura_ligas = resumir_cobertura_ligas(historial_calibracion.get("partidos", []))
+        for partido in partidos:
+            elegible = bool(partido.get("es_finalizado")) or liga_elegible(partido, cobertura_ligas)
+            partido["liga_elegible_datos_reales"] = elegible
+            partido["captura_habilitada"] = elegible and not bool(partido.get("es_finalizado"))
+            if not elegible and not partido.get("es_finalizado"):
+                partido["mensaje"] = "Liga en validación: cobertura insuficiente de estadísticas finales confirmadas"
         _guardar_historico(partidos)
-        datos["partidos"] = partidos
+        partidos_publicos = [
+            partido for partido in partidos
+            if partido.get("es_finalizado") or partido.get("liga_elegible_datos_reales")
+        ]
+        for partido in partidos_publicos:
+            partido.pop("captura_habilitada", None)
+            partido.pop("captura_cierre_prepartido", None)
+            partido.pop("minutos_antes_inicio_captura", None)
+            partido.pop("liga_elegible_datos_reales", None)
+        datos["partidos"] = partidos_publicos
         datos["picks_valor"] = [
             pick
-            for partido in partidos
+            for partido in partidos_publicos
             for pick in partido.get("picks_valor", [])
             if not partido.get("es_finalizado")
         ]
@@ -652,10 +711,10 @@ def obtener_partidos_api() -> Dict[str, object]:
             reverse=True,
         )
         datos["total_picks_valor"] = sum(1 for pick in datos["picks_valor"] if pick.get("tiene_valor"))
-        datos["total_mercados_analizados"] = sum(len(partido.get("picks_valor", [])) for partido in partidos if not partido.get("es_finalizado"))
+        datos["total_mercados_analizados"] = sum(len(partido.get("picks_valor", [])) for partido in partidos_publicos if not partido.get("es_finalizado"))
         datos["total_mercados_sin_valor"] = sum(1 for pick in datos["picks_valor"] if not pick.get("tiene_valor"))
         datos["total_mercados_confianza_baja"] = sum(1 for pick in datos["picks_valor"] if pick.get("confianza") == "Baja")
-        datos["total_partidos_analizados"] = len(partidos)
+        datos["total_partidos_analizados"] = sum(1 for partido in partidos_publicos if not partido.get("es_finalizado"))
         return datos
     except (OSError, UnicodeError, json.JSONDecodeError):
         return {"partidos": [], "picks_valor": [], "total_picks_valor": 0}
@@ -670,7 +729,10 @@ def obtener_historico() -> Dict[str, object]:
     except Exception as error:
         print("No se pudo leer el histórico persistente:", error)
         partidos = []
-    partidos = [p for p in partidos if isinstance(p, dict) and p.get("es_finalizado")]
+    partidos = [
+        p for p in partidos
+        if isinstance(p, dict) and p.get("es_finalizado") and partido_en_liga_habilitada(p)
+    ]
     partidos.sort(key=lambda p: str(p.get("fecha_local", p.get("fecha", ""))), reverse=True)
     picks = [pick for partido in partidos for pick in partido.get("picks_valor", []) if isinstance(pick, dict)]
     liquidados_verificados = [
@@ -692,6 +754,97 @@ def obtener_historico() -> Dict[str, object]:
             "porcentaje_acierto": round(100 * ganados / len(liquidados_verificados), 1) if liquidados_verificados else None,
             "picks_estimados": sum(1 for p in picks if p.get("resultado_estimado") and p.get("resultado_pick") in {"GANADO", "PERDIDO"}),
         },
+    }
+
+
+@app.get("/api/cron/capturar-prepartido", include_in_schema=False)
+def capturar_sugerencias_prepartido(
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> Dict[str, object]:
+    """Capture a first forecast and a final pre-match snapshot without browser traffic."""
+    _load_root_env()
+    secreto = os.environ.get("CRON_SECRET")
+    if not secreto:
+        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
+    esperado = "Bearer {}".format(secreto)
+    if not authorization or not hmac.compare_digest(authorization, esperado):
+        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
+
+    ahora = datetime.now(ZoneInfo("UTC"))
+    hoy = ahora.astimezone(ZoneInfo("America/Bogota")).date()
+    try:
+        cartelera = obtener_cartelera_diaria(hoy, incluir_resultados=False)
+        historial, _ = read_history(_ruta_historico())
+    except Exception as error:
+        print("Error preparando capturas prepartido:", error)
+        raise HTTPException(status_code=503, detail="No se pudo consultar la cartelera y el histórico.")
+
+    archivados = historial.get("partidos", []) if isinstance(historial, dict) else []
+    por_fixture = {
+        str(item.get("fixture_id")): item
+        for item in archivados
+        if isinstance(item, dict) and item.get("fixture_id") is not None
+    }
+    cobertura = resumir_cobertura_ligas(archivados)
+    candidatos = []
+    cierres = 0
+    for partido in cartelera:
+        if not isinstance(partido, dict) or not liga_elegible(partido, cobertura):
+            continue
+        estado = str(partido.get("estado", "")).upper()
+        if estado not in {"NS", "TBD", "PROGRAMADO"}:
+            continue
+        try:
+            inicio = datetime.fromisoformat(str(partido.get("fecha", "")).replace("Z", "+00:00"))
+            if inicio.tzinfo is None:
+                inicio = inicio.replace(tzinfo=ZoneInfo("UTC"))
+            minutos = (inicio.astimezone(ZoneInfo("UTC")) - ahora).total_seconds() / 60.0
+        except (TypeError, ValueError):
+            continue
+        if minutos <= 0:
+            continue
+
+        anterior = por_fixture.get(str(partido.get("fixture_id")), {})
+        predicciones = anterior.get("predicciones", []) if isinstance(anterior, dict) else []
+        tipos = {
+            str(snap.get("tipo_captura"))
+            for snap in predicciones if isinstance(snap, dict) and snap.get("pre_partido") is True
+        } if isinstance(predicciones, list) else set()
+        if isinstance(predicciones, list) and any(
+            isinstance(snap, dict) and snap.get("pre_partido") is True and not snap.get("tipo_captura")
+            for snap in predicciones
+        ):
+            tipos.add("primera_sugerencia")
+        necesita_primera = "primera_sugerencia" not in tipos
+        necesita_cierre = minutos <= 20 and "cierre_prepartido_15m" not in tipos
+        if not necesita_primera and not necesita_cierre:
+            continue
+
+        odds = obtener_cuotas_fixture(partido.get("fixture_id"), force=necesita_cierre or necesita_primera)
+        partido["odds"] = odds
+        partido["captura_habilitada"] = True
+        partido["captura_cierre_prepartido"] = necesita_cierre
+        partido["minutos_antes_inicio_captura"] = round(minutos, 1)
+        if necesita_cierre:
+            cierres += 1
+        candidatos.append(partido)
+
+    if candidatos:
+        seleccionar_picks_dia(candidatos, archivados)
+        _guardar_historico(candidatos)
+
+    return {
+        "ok": True,
+        "ejecutado_en": ahora.isoformat(timespec="seconds"),
+        "partidos_en_cartelera": len(cartelera),
+        "ligas_elegibles": sum(1 for dato in cobertura.values() if dato.get("elegible")),
+        "capturas_nuevas": len(candidatos),
+        "cierres_prepartido_15m": cierres,
+        "cuotas_reales_pareadas": sum(
+            1 for partido in candidatos
+            for pick in partido.get("picks_valor", [])
+            if isinstance(pick, dict) and pick.get("cuota_estimada") is False and pick.get("comparacion_estimada") is False
+        ),
     }
 
 

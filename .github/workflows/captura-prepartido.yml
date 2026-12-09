@@ -1,0 +1,26 @@
+name: Capturas prepartido EDGE-LATAM
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  capturar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Capturar primera sugerencia o cierre prepartido
+        env:
+          CRON_SECRET: ${{ secrets.EDGE_CRON_SECRET }}
+          EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
+        run: |
+          set -eu
+          if [ -z "$CRON_SECRET" ]; then
+            echo "Falta configurar el secreto de repositorio EDGE_CRON_SECRET."
+            exit 1
+          fi
+          BASE_URL="${EDGE_BASE_URL:-https://edge-latam-t5d8.vercel.app}"
+          curl --fail --silent --show-error --max-time 90 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${BASE_URL%/}/api/cron/capturar-prepartido"

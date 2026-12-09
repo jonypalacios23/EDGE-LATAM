@@ -3,7 +3,7 @@
   "crons": [
     {
       "path": "/api/cron/actualizar-partidos",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 11 * * *"
     }
   ],
   "rewrites": [

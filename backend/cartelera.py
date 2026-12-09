@@ -24,6 +24,32 @@ def _normalizar(texto: object) -> str:
     return "".join(caracter for caracter in valor if not unicodedata.combining(caracter)).strip()
 
 
+def partido_en_liga_habilitada(partido: Dict[str, object]) -> bool:
+    """Match a stored/API fixture against the reduced country + league allowlist."""
+    pais = _normalizar(partido.get("pais"))
+    nombres = {
+        _normalizar(partido.get("liga")),
+        _normalizar(partido.get("liga_api")),
+    }
+    if not pais or not any(nombres):
+        return False
+    try:
+        configuracion = json.loads((ROOT / "ligas_habilitadas.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    for item in configuracion.get("ligas_habilitadas", []):
+        if not isinstance(item, dict) or _normalizar(item.get("pais")) != pais:
+            continue
+        aliases = {
+            _normalizar(item.get("liga_api")),
+            _normalizar(item.get("liga_app")),
+        }
+        if names := (nombres & aliases):
+            if any(names):
+                return True
+    return False
+
+
 def _fecha_local(fecha_texto: object) -> str:
     try:
         fecha = datetime.fromisoformat(str(fecha_texto).replace("Z", "+00:00"))
@@ -34,7 +60,10 @@ def _fecha_local(fecha_texto: object) -> str:
         return ""
 
 
-def obtener_cartelera_diaria(fecha_local: Optional[date] = None) -> List[Dict[str, object]]:
+def obtener_cartelera_diaria(
+    fecha_local: Optional[date] = None,
+    incluir_resultados: bool = True,
+) -> List[Dict[str, object]]:
     """Get every fixture in the approved leagues for a local Colombia calendar day."""
     dia = fecha_local or datetime.now(ZONA_LOCAL).date()
     dia_texto = dia.isoformat()
@@ -127,7 +156,7 @@ def obtener_cartelera_diaria(fecha_local: Optional[date] = None) -> List[Dict[st
         partido["tarjetas"] = {"promedio_total_10anos": referencia["tarjetas"], "dato": "Promedio histórico de liga"}
         partido["tiros_a_puerta"] = {"promedio_total_10anos": referencia["tiros_a_puerta"], "dato": "Promedio histórico de liga"}
         short = str(partido["estado"]).upper()
-        if short in {"1H", "HT", "2H", "ET", "P", "LIVE", "FT", "AET", "PEN"}:
+        if incluir_resultados and short in {"1H", "HT", "2H", "ET", "P", "LIVE", "FT", "AET", "PEN"}:
             try:
                 partido["resultado_real"] = _fixture_to_result(fila)
                 partido["datos_en_vivo"] = True

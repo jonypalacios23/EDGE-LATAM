@@ -126,6 +126,9 @@
     }
     .como-apostar ol { margin: 8px 0 0; padding-left: 22px; }
     .nota-cuotas { margin: 18px auto 0; color: #747d8e; font-size: .75rem; text-align: center; }
+    .barra-utilidades { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .marca-app { color: #172033; font-size: .95rem; font-weight: 850; letter-spacing: .04em; }
+    .acceso-admin { display: inline-flex; align-items: center; justify-content: center; padding: 9px 13px; border: 1px solid #d5ddea; border-radius: 9px; color: #244bd7; background: #fff; text-decoration: none; font-size: .9rem; font-weight: 750; }
     #lista_apuestas_hoy, #lista_historico { padding-left: 0; list-style: none; }
     .liga-grupo { margin-top: 16px; border: 1px solid #d9dfe9; border-radius: 12px; background: #fff; overflow: hidden; }
     .liga-grupo > summary { padding: 16px; color: #172033; background: #f7f8fb; font-weight: 800; cursor: pointer; }
@@ -166,7 +169,7 @@
     .panel-historico { margin: 12px 0; padding: 15px; border-radius: 10px; color: #164d2d; background: #e8f6ed; font-weight: 750; }
     .historico-dia { margin: 18px 0 8px; color: #586174; font-size: .95rem; font-weight: 800; }
     .partido-historico { margin-top: 10px; padding: 14px; border: 1px solid #e1e5ed; border-radius: 10px; background: #fff; }
-    .partido-historico h3 { margin: 0 0 8px; font-size: 1rem; }
+      .partido-historico h3 { margin: 0 0 8px; font-size: 1rem; }
 
     @media (max-width: 600px) {
       body { place-items: start center; padding: 12px; }
@@ -179,11 +182,17 @@
       .partido-hoy summary { padding: 14px 12px; }
       .detalle-partido { padding: 0 10px 10px; }
       .mercado-aprobado, .mercado-rechazado { padding: 12px; }
+      .barra-utilidades { margin-bottom: 11px; }
+      .acceso-admin { padding: 8px 10px; font-size: .84rem; }
     }
   </style>
 </head>
 <body>
   <main>
+    <div class="barra-utilidades">
+      <span class="marca-app">EDGE LATAM</span>
+      <a id="acceso_admin" class="acceso-admin" href="/admin">Control interno</a>
+    </div>
     <nav class="pestanas" aria-label="Tipo de análisis">
       <button class="pestana activa" type="button" data-vista="hoy" aria-selected="true">Lista de Hoy</button>
       <button class="pestana" type="button" data-vista="historico" aria-selected="false">Histórico</button>
@@ -290,7 +299,7 @@
   <script>
     const API_BASE_URL =
       ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
-        ? "http://localhost:8000"
+        ? `${window.location.protocol}//${window.location.hostname}:8000`
         : "";
     const apiUrl = (ruta) => `${API_BASE_URL}${ruta}`;
     const formulario = document.querySelector("#formulario");
@@ -304,6 +313,8 @@
     const listaHistorico = document.querySelector("#lista_historico");
     const resumenHistorico = document.querySelector("#resumen_historico");
     const botonActualizarLista = document.querySelector("#actualizar_lista");
+    const enlaceAdmin = document.querySelector("#acceso_admin");
+    enlaceAdmin.href = apiUrl("/admin");
     const mercadosCompletos = [
       { nombre: "Córners", opcion: "Más de 9.5 córners", endpoint: "corners", tipo: "corners", campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"], resultado: "corners_total", linea: 9.5, unidad: "córners" },
       { nombre: "Goles", opcion: "Más de 2.5 goles", endpoint: "goles", tipo: "goles", campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"], resultado: "goles_total", linea: 2.5, unidad: "goles" },

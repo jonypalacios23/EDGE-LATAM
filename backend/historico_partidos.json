@@ -161,7 +161,7 @@
           "resultado_estimado": false
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712326+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015378+00:00"
     },
     {
       "fixture_id": 1649138,
@@ -324,7 +324,7 @@
           "resultado_estimado": false
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712366+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015446+00:00"
     },
     {
       "fixture_id": 1648690,
@@ -490,7 +490,7 @@
           "total_real": 3.0
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712403+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015514+00:00"
     },
     {
       "fixture_id": 1649517,
@@ -959,7 +959,7 @@
           "resultado_estimado": false
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712169+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015237+00:00"
     },
     {
       "fixture_id": 1649055,
@@ -1122,7 +1122,7 @@
           "resultado_estimado": false
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712278+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015307+00:00"
     },
     {
       "fixture_id": 1649140,
@@ -56598,7 +56598,7 @@
           "resultado_estimado": true
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.711914+00:00"
+      "actualizado_en": "2026-12-09T03:55:53.392918+00:00"
     },
     {
       "fixture_id": 1654321,
@@ -56758,7 +56758,7 @@
           "marcador_final": "0-1"
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.711981+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.014977+00:00"
     },
     {
       "fixture_id": 1651687,
@@ -56768,9 +56768,9 @@
       "pais": "Peru",
       "local": "Carlos A. Mannucci",
       "visitante": "Union Comercio",
-      "estado": "EN VIVO 39'",
-      "es_finalizado": false,
-      "marcador_final": null,
+      "estado": "FINALIZADO",
+      "es_finalizado": true,
+      "marcador_final": "2-2",
       "picks_valor": [
         {
           "tipo": "tarjetas_over_4_5",
@@ -56795,7 +56795,12 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Liga 2",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Calibración superó el backtest cronológico con 105 resultados verificados"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Calibración superó el backtest cronológico con 105 resultados verificados",
+          "resultado_pick": "GANADO",
+          "total_estimado": 4.6,
+          "resultado_fuente": "Promedio liga (estimado)",
+          "resultado_nota": "Liquidado con datos estimados - Confianza Baja",
+          "resultado_estimado": true
         },
         {
           "tipo": "corners_over_8_5",
@@ -56820,7 +56825,12 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Liga 2",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga",
+          "resultado_pick": "GANADO",
+          "total_estimado": 9.2,
+          "resultado_fuente": "Promedio liga (estimado)",
+          "resultado_nota": "Liquidado con datos estimados - Confianza Baja",
+          "resultado_estimado": true
         },
         {
           "tipo": "tiros_over_8_5",
@@ -56845,7 +56855,12 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Liga 2",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga",
+          "resultado_pick": "GANADO",
+          "total_estimado": 8.8,
+          "resultado_fuente": "Promedio liga (estimado)",
+          "resultado_nota": "Liquidado con datos estimados - Confianza Baja",
+          "resultado_estimado": true
         },
         {
           "tipo": "goles_over_2_5",
@@ -56870,7 +56885,11 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Liga 2",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Frecuencia histórica Over 2.5: 45.0%"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Frecuencia histórica Over 2.5: 45.0%",
+          "resultado_pick": "GANADO",
+          "total_real": 4.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "doble_oportunidad_1x",
@@ -56895,10 +56914,14 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Liga 2",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Probabilidad 1X con goles esperados 1.42-1.08"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Probabilidad 1X con goles esperados 1.42-1.08",
+          "resultado_pick": "GANADO",
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false,
+          "marcador_final": "2-2"
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712084+00:00"
+      "actualizado_en": "2026-12-09T03:55:53.393061+00:00"
     },
     {
       "fixture_id": 1653977,
@@ -56908,9 +56931,9 @@
       "pais": "Colombia",
       "local": "America de Cali",
       "visitante": "Bucaramanga",
-      "estado": "Descanso",
-      "es_finalizado": false,
-      "marcador_final": null,
+      "estado": "FINALIZADO",
+      "es_finalizado": true,
+      "marcador_final": "1-2",
       "picks_valor": [
         {
           "tipo": "tarjetas_over_4_5",
@@ -56935,7 +56958,11 @@
           "datos_usados": "Promedio liga + rival",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 566,
-          "motivo": "Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga · Calibración superó el backtest cronológico con 105 resultados verificados"
+          "motivo": "Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga · Calibración superó el backtest cronológico con 105 resultados verificados",
+          "resultado_pick": "GANADO",
+          "total_real": 8.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "corners_over_8_5",
@@ -56960,7 +56987,11 @@
           "datos_usados": "Promedio liga + rival",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 566,
-          "motivo": "Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga"
+          "motivo": "Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga",
+          "resultado_pick": "PERDIDO",
+          "total_real": 6.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "tiros_over_8_5",
@@ -56985,7 +57016,11 @@
           "datos_usados": "Promedio liga + rival",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 566,
-          "motivo": "Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga"
+          "motivo": "Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga · Rival con histórico ponderado 70/30 frente al promedio de liga",
+          "resultado_pick": "GANADO",
+          "total_real": 12.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "doble_oportunidad_1x",
@@ -57010,7 +57045,11 @@
           "datos_usados": "Promedio liga + rival",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 566,
-          "motivo": "Probabilidad 1X con goles esperados 1.50-1.08 · Rival con histórico ponderado 70/30 frente al promedio de liga"
+          "motivo": "Probabilidad 1X con goles esperados 1.50-1.08 · Rival con histórico ponderado 70/30 frente al promedio de liga",
+          "resultado_pick": "PERDIDO",
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false,
+          "marcador_final": "1-2"
         },
         {
           "tipo": "goles_over_2_5",
@@ -57035,10 +57074,14 @@
           "datos_usados": "Promedio liga + rival",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 566,
-          "motivo": "Frecuencia histórica Over 2.5: 40.6% · Rival con histórico ponderado 70/30 frente al promedio de liga"
+          "motivo": "Frecuencia histórica Over 2.5: 40.6% · Rival con histórico ponderado 70/30 frente al promedio de liga",
+          "resultado_pick": "GANADO",
+          "total_real": 3.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712027+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015089+00:00"
     },
     {
       "fixture_id": 1653978,
@@ -57048,9 +57091,9 @@
       "pais": "Colombia",
       "local": "Millonarios",
       "visitante": "Deportivo Cali",
-      "estado": "Descanso",
-      "es_finalizado": false,
-      "marcador_final": null,
+      "estado": "FINALIZADO",
+      "es_finalizado": true,
+      "marcador_final": "2-2",
       "picks_valor": [
         {
           "tipo": "tarjetas_over_4_5",
@@ -57075,7 +57118,11 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Calibración superó el backtest cronológico con 105 resultados verificados"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 4.60 tarjetas; probabilidad estimada con Poisson · Promedio histórico de liga · Calibración superó el backtest cronológico con 105 resultados verificados",
+          "resultado_pick": "PERDIDO",
+          "total_real": 4.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "corners_over_8_5",
@@ -57100,7 +57147,11 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 9.20 córners; probabilidad estimada con Poisson · Promedio histórico de liga",
+          "resultado_pick": "GANADO",
+          "total_real": 9.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "goles_over_2_5",
@@ -57125,7 +57176,11 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Frecuencia histórica Over 2.5: 46.0%"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Frecuencia histórica Over 2.5: 46.0%",
+          "resultado_pick": "GANADO",
+          "total_real": 4.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "tiros_over_8_5",
@@ -57150,7 +57205,11 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Media base 8.80 tiros a puerta; probabilidad estimada con Poisson · Promedio histórico de liga",
+          "resultado_pick": "PERDIDO",
+          "total_real": 7.0,
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false
         },
         {
           "tipo": "doble_oportunidad_1x",
@@ -57175,10 +57234,14 @@
           "datos_usados": "Promedio liga",
           "badge_datos": "Datos: Sin histórico propio, usamos promedio liga Primera A",
           "partidos_muestra": 0,
-          "motivo": "Promedio de liga aplicado por falta de histórico propio. Probabilidad 1X con goles esperados 1.42-1.08"
+          "motivo": "Promedio de liga aplicado por falta de histórico propio. Probabilidad 1X con goles esperados 1.42-1.08",
+          "resultado_pick": "GANADO",
+          "resultado_fuente": "API-Football",
+          "resultado_estimado": false,
+          "marcador_final": "2-2"
         }
       ],
-      "actualizado_en": "2026-12-09T02:11:29.712057+00:00"
+      "actualizado_en": "2026-12-09T03:58:52.015167+00:00"
     }
   ]
 }

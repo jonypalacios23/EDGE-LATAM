@@ -22,16 +22,23 @@ MIN_MUESTRA_CONTEO = 30
 MIN_MUESTRA_PILOTO = 385
 
 
-def crear_snapshot(partido: Dict[str, object], ahora: Optional[datetime] = None) -> Optional[Dict[str, object]]:
+def crear_snapshot(
+    partido: Dict[str, object],
+    ahora: Optional[datetime] = None,
+    tipo_captura: str = "primera_sugerencia",
+) -> Optional[Dict[str, object]]:
     picks = partido.get("picks_valor")
     if not isinstance(picks, list) or not picks:
         return None
     capturado = (ahora or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    minutos_antes_inicio = None
     try:
         inicio = datetime.fromisoformat(str(partido.get("fecha", "")).replace("Z", "+00:00"))
         if inicio.tzinfo is None:
             inicio = inicio.replace(tzinfo=timezone.utc)
-        pre_partido = capturado < inicio.astimezone(timezone.utc)
+        inicio = inicio.astimezone(timezone.utc)
+        minutos_antes_inicio = (inicio - capturado).total_seconds() / 60.0
+        pre_partido = minutos_antes_inicio > 0
     except ValueError:
         pre_partido = False
     cuotas = partido.get("odds") if isinstance(partido.get("odds"), dict) else {}
@@ -78,6 +85,7 @@ def crear_snapshot(partido: Dict[str, object], ahora: Optional[datetime] = None)
         "fixture_id": partido.get("fixture_id"),
         "modelo_version": version,
         "pre_partido": pre_partido,
+        "tipo_captura": tipo_captura,
         "mercados": mercados,
     }
     serializado = json.dumps(fuente, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -87,6 +95,8 @@ def crear_snapshot(partido: Dict[str, object], ahora: Optional[datetime] = None)
         "capturado_en": capturado.isoformat(),
         "modelo_version": version,
         "pre_partido": pre_partido,
+        "tipo_captura": tipo_captura,
+        "minutos_antes_inicio": round(minutos_antes_inicio, 1) if minutos_antes_inicio is not None else None,
         "mercados": mercados,
     }
 
