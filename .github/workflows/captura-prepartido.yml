@@ -12,15 +12,15 @@ jobs:
     steps:
       - name: Capturar primera sugerencia o cierre prepartido
         env:
-          CRON_SECRET: ${{ secrets.EDGE_CRON_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
           EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
         run: |
           set -eu
           if [ -z "$CRON_SECRET" ]; then
-            echo "Falta configurar el secreto de repositorio EDGE_CRON_SECRET."
+            echo "Falta configurar el secreto de repositorio CRON_SECRET."
             exit 1
           fi
-          BASE_URL="${EDGE_BASE_URL:-https://edge-latam-t5d8.vercel.app}"
+          BASE_URL="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
           curl --fail --silent --show-error --max-time 90 \
             -H "Authorization: Bearer ${CRON_SECRET}" \
             "${BASE_URL%/}/api/cron/capturar-prepartido"
