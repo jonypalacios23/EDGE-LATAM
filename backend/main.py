@@ -69,6 +69,7 @@ def _contenido_admin() -> str:
 
 @app.get("/admin", include_in_schema=False, response_class=HTMLResponse)
 @app.get("/admin.html", include_in_schema=False, response_class=HTMLResponse)
+@app.get("/api/control-interno", include_in_schema=False, response_class=HTMLResponse)
 def pagina_admin() -> HTMLResponse:
     return HTMLResponse(_contenido_admin(), headers={"Cache-Control": "no-store"})
 
