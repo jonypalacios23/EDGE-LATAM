@@ -30,6 +30,21 @@ _STATS_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
 _STATS_LOCK = threading.RLock()
 _FIXTURE_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
 _FIXTURE_LOCK = threading.RLock()
+_API_RESPONSE_CACHE: Dict[tuple, Tuple[float, Dict[str, object]]] = {}
+_API_RESPONSE_LOCK = threading.RLock()
+
+
+def _response_cache_ttl(endpoint: str, params: Dict[str, object]) -> int:
+    """Short-lived cache for repeat reads; odds keep their dedicated 3h cache."""
+    if endpoint == "fixtures" and "date" in params:
+        return 360
+    if endpoint == "fixtures" and "id" in params:
+        return 45
+    if endpoint in {"fixtures/statistics", "fixtures/events"}:
+        return 360
+    if endpoint == "fixtures" and "team" in params:
+        return 900
+    return 0
 
 
 def _load_api_key(env_path: Optional[Path] = None) -> Optional[str]:
@@ -502,34 +517,33 @@ def buscar_resultado_por_ids(
     return None
 
 
-# --- PARCHE UTC: busca fecha + dia siguiente para fixtures ---
 def _get_json(endpoint, params=None):
-    # Si no es fixtures o no tiene fecha, comportamiento normal
-    if endpoint != "fixtures" or not params or "date" not in params:
-        return _get_json_original(endpoint, params)
-    try:
-        from datetime import datetime, timedelta
-        fecha_str = str(params.get("date"))
-        fecha_obj = datetime.strptime(fecha_str, "%Y-%m-%d")
-        siguiente = (fecha_obj + timedelta(days=1)).strftime("%Y-%m-%d")
-    except Exception:
-        return _get_json_original(endpoint, params)
+    """Call API-Football once per endpoint/parameters inside the cache window.
 
-    data1 = _get_json_original(endpoint, params)
-    params2 = dict(params)
-    params2["date"] = siguiente
-    data2 = _get_json_original(endpoint, params2)
+    The former UTC workaround queried both the requested date and the next date
+    on every read. The API already accepts the requested timezone, so that
+    doubled the daily fixture-list cost without being needed for the board.
+    """
+    parametros = params or {}
+    ttl = _response_cache_ttl(endpoint, parametros)
+    if ttl <= 0:
+        return _get_json_original(endpoint, parametros)
 
-    # Unir respuestas sin duplicar por fixture id
-    resp1 = data1.get("response", []) if isinstance(data1, dict) else []
-    resp2 = data2.get("response", []) if isinstance(data2, dict) else []
-    vistos = set()
-    unidos = []
-    for f in resp1 + resp2:
-        fid = f.get("fixture", {}).get("id") if isinstance(f, dict) else None
-        if fid is None or fid not in vistos:
-            vistos.add(fid)
-            unidos.append(f)
-    resultado = dict(data1) if isinstance(data1, dict) else {}
-    resultado["response"] = unidos
-    return resultado
+    key = (endpoint, tuple(sorted((str(k), str(v)) for k, v in parametros.items())))
+    ahora = time.monotonic()
+    with _API_RESPONSE_LOCK:
+        cache = _API_RESPONSE_CACHE.get(key)
+        if cache and ahora - cache[0] < ttl:
+            return json.loads(json.dumps(cache[1]))
+    payload = _get_json_original(endpoint, parametros)
+    with _API_RESPONSE_LOCK:
+        _API_RESPONSE_CACHE[key] = (ahora, payload)
+        # Keep the in-process cache bounded in a long-running local server.
+        if len(_API_RESPONSE_CACHE) > 2000:
+            expirados = [
+                cache_key for cache_key, (guardado, _) in _API_RESPONSE_CACHE.items()
+                if ahora - guardado >= 600
+            ]
+            for cache_key in expirados:
+                _API_RESPONSE_CACHE.pop(cache_key, None)
+    return json.loads(json.dumps(payload))
