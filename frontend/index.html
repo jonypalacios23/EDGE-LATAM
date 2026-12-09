@@ -191,7 +191,7 @@
   <main>
     <div class="barra-utilidades">
       <span class="marca-app">EDGE LATAM</span>
-      <a id="acceso_admin" class="acceso-admin" href="/api/control-interno">Control interno</a>
+      <a id="acceso_admin" class="acceso-admin" href="/control-interno.html">Control interno</a>
     </div>
     <nav class="pestanas" aria-label="Tipo de análisis">
       <button class="pestana activa" type="button" data-vista="hoy" aria-selected="true">Lista de Hoy</button>
@@ -314,7 +314,9 @@
     const resumenHistorico = document.querySelector("#resumen_historico");
     const botonActualizarLista = document.querySelector("#actualizar_lista");
     const enlaceAdmin = document.querySelector("#acceso_admin");
-    enlaceAdmin.href = apiUrl("/api/control-interno");
+    enlaceAdmin.href = ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
+      ? apiUrl("/admin")
+      : "/control-interno.html";
     const mercadosCompletos = [
       { nombre: "Córners", opcion: "Más de 9.5 córners", endpoint: "corners", tipo: "corners", campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"], resultado: "corners_total", linea: 9.5, unidad: "córners" },
       { nombre: "Goles", opcion: "Más de 2.5 goles", endpoint: "goles", tipo: "goles", campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"], resultado: "goles_total", linea: 2.5, unidad: "goles" },
