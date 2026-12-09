@@ -1,14 +1,35 @@
 {
-  "version": "LISTA REDUCIDA - estadísticas finales API-Football verificadas",
+  "version": "CAPTURA DE CANDIDATAS - publicación tras validar estadísticas finales por liga",
   "ligas_habilitadas": [
     {"pais": "Argentina", "liga_api": "Liga Profesional Argentina", "liga_app": "Liga Profesional", "min_partidos_cobertura": 5},
+    {"pais": "Belgium", "liga_api": "Jupiler Pro League", "liga_app": "Jupiler Pro League", "min_partidos_cobertura": 10},
     {"pais": "Brazil", "liga_api": "Serie A", "liga_app": "Serie A", "min_partidos_cobertura": 10},
     {"pais": "Brazil", "liga_api": "Serie B", "liga_app": "Serie B", "min_partidos_cobertura": 10},
     {"pais": "Chile", "liga_api": "Primera División", "liga_app": "Primera División", "min_partidos_cobertura": 10},
+    {"pais": "China", "liga_api": "Super League", "liga_app": "Super League", "min_partidos_cobertura": 10},
     {"pais": "Colombia", "liga_api": "Primera A", "liga_app": "Primera A", "min_partidos_cobertura": 10},
     {"pais": "Ecuador", "liga_api": "Liga Pro", "liga_app": "Serie A", "min_partidos_cobertura": 10},
+    {"pais": "England", "liga_api": "Premier League", "liga_app": "Premier League", "min_partidos_cobertura": 10},
+    {"pais": "France", "liga_api": "Ligue 1", "liga_app": "Ligue 1", "min_partidos_cobertura": 10},
+    {"pais": "Germany", "liga_api": "Bundesliga", "liga_app": "Bundesliga", "min_partidos_cobertura": 10},
+    {"pais": "India", "liga_api": "Indian Super League", "liga_app": "Indian Super League", "min_partidos_cobertura": 10},
+    {"pais": "Italy", "liga_api": "Serie A", "liga_app": "Serie A", "min_partidos_cobertura": 10},
+    {"pais": "Japan", "liga_api": "J1 League", "liga_app": "J1 League", "min_partidos_cobertura": 10},
+    {"pais": "Netherlands", "liga_api": "Eredivisie", "liga_app": "Eredivisie", "min_partidos_cobertura": 10},
     {"pais": "Peru", "liga_api": "Primera División", "liga_app": "Liga 1", "min_partidos_cobertura": 5},
+    {"pais": "Portugal", "liga_api": "Primeira Liga", "liga_app": "Primeira Liga", "min_partidos_cobertura": 10},
+    {"pais": "Qatar", "liga_api": "Stars League", "liga_app": "Stars League", "min_partidos_cobertura": 10},
+    {"pais": "Saudi-Arabia", "liga_api": "Pro League", "liga_app": "Pro League", "min_partidos_cobertura": 10},
+    {"pais": "Scotland", "liga_api": "Premiership", "liga_app": "Premiership", "min_partidos_cobertura": 10},
+    {"pais": "South-Korea", "liga_api": "K League 1", "liga_app": "K League 1", "min_partidos_cobertura": 10},
+    {"pais": "Spain", "liga_api": "La Liga", "liga_app": "La Liga", "min_partidos_cobertura": 10},
+    {"pais": "Thailand", "liga_api": "Thai League 1", "liga_app": "Thai League 1", "min_partidos_cobertura": 10},
+    {"pais": "Turkey", "liga_api": "Süper Lig", "liga_app": "Süper Lig", "min_partidos_cobertura": 10},
+    {"pais": "United-Arab-Emirates", "liga_api": "Pro League", "liga_app": "Pro League", "min_partidos_cobertura": 10},
     {"pais": "Uruguay", "liga_api": "Primera División", "liga_app": "Primera División", "min_partidos_cobertura": 10},
-    {"pais": "USA", "liga_api": "Major League Soccer", "liga_app": "MLS", "min_partidos_cobertura": 10}
+    {"pais": "USA", "liga_api": "Major League Soccer", "liga_app": "MLS", "min_partidos_cobertura": 10},
+    {"pais": "World", "liga_api": "UEFA Champions League", "liga_app": "UEFA Champions League", "min_partidos_cobertura": 10},
+    {"pais": "World", "liga_api": "UEFA Europa League", "liga_app": "UEFA Europa League", "min_partidos_cobertura": 10},
+    {"pais": "World", "liga_api": "UEFA Nations League", "liga_app": "UEFA Nations League", "min_partidos_cobertura": 10}
   ]
 }

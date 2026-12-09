@@ -687,7 +687,9 @@ def obtener_partidos_api() -> Dict[str, object]:
         for partido in partidos:
             elegible = bool(partido.get("es_finalizado")) or liga_elegible(partido, cobertura_ligas)
             partido["liga_elegible_datos_reales"] = elegible
-            partido["captura_habilitada"] = elegible and not bool(partido.get("es_finalizado"))
+            # Keep collecting pre-match evidence for configured leagues while they
+            # build enough verified results to pass the public-data quality gate.
+            partido["captura_habilitada"] = not bool(partido.get("es_finalizado"))
             if not elegible and not partido.get("es_finalizado"):
                 partido["mensaje"] = "Liga en validación: cobertura insuficiente de estadísticas finales confirmadas"
         _guardar_historico(partidos)
@@ -790,7 +792,9 @@ def capturar_sugerencias_prepartido(
     candidatos = []
     cierres = 0
     for partido in cartelera:
-        if not isinstance(partido, dict) or not liga_elegible(partido, cobertura):
+        # The allowlist limits which competitions are collected. Eligibility only
+        # controls public display, not whether pre-match evidence is recorded.
+        if not isinstance(partido, dict):
             continue
         estado = str(partido.get("estado", "")).upper()
         if estado not in {"NS", "TBD", "PROGRAMADO"}:
