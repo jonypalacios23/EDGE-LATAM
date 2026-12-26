@@ -68,8 +68,11 @@ def test_metricas_decision_excluyen_estimados_y_son_por_mercado():
     estimado["fixture_id"] = 9003
     for partido in (ganado, perdido, estimado):
         snapshot = crear_snapshot(partido)
-        # These settled historical fixtures are not eligible for decision ROI.
+        # Simulate a verifiable capture before the recorded kickoff.
+        inicio = datetime.fromisoformat(partido["fecha"])
+        snapshot["capturado_en"] = (inicio - timedelta(hours=1)).isoformat()
         snapshot["pre_partido"] = True
+        snapshot["tipo_captura"] = "cierre_prepartido_15m"
         partido["predicciones"] = [snapshot]
     data = resumir_evidencia([ganado, perdido, estimado])
     mercado = next(item for item in data["mercados"] if item["mercado"] == "corners_over_8_5")
@@ -85,6 +88,31 @@ def test_metricas_decision_excluyen_estimados_y_son_por_mercado():
     assert mercado["vpp"] == 1
     assert mercado["vpn"] == 1
     assert mercado["estado_evidencia"] == "RECOPILANDO"
+
+
+def test_legacy_no_se_mezcla_en_metricas_prospectivas_y_no_se_muta():
+    legacy = _partido_fixture("GANADO")
+    antes = json.dumps(legacy, sort_keys=True)
+    data = resumir_evidencia([legacy])
+    mercado = next(item for item in data["mercados"] if item["mercado"] == "corners_over_8_5")
+    assert mercado["partidos_finalizados_oficiales"] == 0
+    assert mercado["pronosticos_legacy"] == 1
+    assert mercado["brier_probabilidad_archivada"] is None
+    assert data["clasificacion_observaciones"]["historicas_legacy"] == 5
+    assert json.dumps(legacy, sort_keys=True) == antes
+
+
+def test_snapshot_posterior_al_inicio_no_se_evalua():
+    partido = _partido_fixture("GANADO")
+    snapshot = crear_snapshot(partido)
+    snapshot["capturado_en"] = datetime.now(timezone.utc).isoformat()
+    snapshot["pre_partido"] = True
+    partido["predicciones"] = [snapshot]
+    data = resumir_evidencia([partido])
+    mercado = next(item for item in data["mercados"] if item["mercado"] == "corners_over_8_5")
+    assert mercado["partidos_finalizados_oficiales"] == 0
+    assert mercado["brier_probabilidad_archivada"] is None
+    assert data["clasificacion_observaciones"]["no_evaluables"] == 5
 
 
 def test_admin_endpoint_requires_configured_secret_and_valid_header():
@@ -134,7 +162,8 @@ def test_endpoint_publico_no_expone_snapshots_internos():
     partido["fecha_local"] = datetime.now(timezone.utc).date().isoformat()
     partido["marcador_final"] = "2-1"
     partido["predicciones"] = [{"snapshot_id": "confidencial"}]
-    with patch("main.read_history", return_value=({"partidos": [partido]}, None)):
+    with patch("main.read_history", return_value=({"partidos": [partido]}, None)), \
+         patch("main.partido_en_liga_habilitada", return_value=True):
         respuesta = main.obtener_historico()
     publico = respuesta["partidos"][0]
     assert "predicciones" not in publico

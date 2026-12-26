@@ -6,13 +6,18 @@ import os
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+
+if __package__:
+    from .operation_errors import OperationalError, correlation_id
+else:
+    from operation_errors import OperationalError, correlation_id
 
 if __package__:
     from .calibracion import metricas_calibracion
@@ -25,7 +30,10 @@ if __package__:
         obtener_resultados_partidos,
     )
     from .cartelera import obtener_cartelera_diaria, partido_en_liga_habilitada
-    from .historico_storage import _blob_configured, _load_root_env, read_history, write_history
+    from .historico_storage import (
+        HistoryConflictError, HistoryReadError, HistoryStorageError,
+        _blob_configured, _load_root_env, read_history, write_history,
+    )
     from .corners import analizar_corners
     from .goles import analizar_goles
     from .kelly import calcular_kelly
@@ -43,7 +51,10 @@ else:
         obtener_resultados_partidos,
     )
     from cartelera import obtener_cartelera_diaria, partido_en_liga_habilitada
-    from historico_storage import _blob_configured, _load_root_env, read_history, write_history
+    from historico_storage import (
+        HistoryConflictError, HistoryReadError, HistoryStorageError,
+        _blob_configured, _load_root_env, read_history, write_history,
+    )
     from corners import analizar_corners
     from goles import analizar_goles
     from kelly import calcular_kelly
@@ -180,6 +191,67 @@ def _ruta_historico() -> Path:
     return Path(configurada).expanduser() if configurada else Path(__file__).resolve().parent / "historico_partidos.json"
 
 
+def _cron_http_error(error: Exception, request_id: str, default_code: str) -> HTTPException:
+    if isinstance(error, OperationalError):
+        detail = error.as_dict(request_id)
+        status_code = error.status_code
+    elif isinstance(error, HistoryStorageError):
+        detail = {
+            "code": error.code,
+            "dependency": getattr(
+                error,
+                "dependency",
+                "vercel_blob" if _blob_configured() else "history_file",
+            ),
+            "retryable": isinstance(error, HistoryConflictError),
+            "correlation_id": request_id,
+        }
+        status_code = 503
+    else:
+        detail = {
+            "code": default_code,
+            "dependency": "internal",
+            "retryable": False,
+            "error_type": type(error).__name__,
+            "correlation_id": request_id,
+        }
+        status_code = 503
+    print(json.dumps({"event": "cron_failure", **detail}, ensure_ascii=False, sort_keys=True))
+    return HTTPException(
+        status_code=status_code,
+        detail=detail,
+        headers={"X-Correlation-ID": request_id},
+    )
+
+
+def _error_code(error: Exception) -> str:
+    if isinstance(error, OperationalError):
+        return error.code
+    if isinstance(error, HistoryStorageError):
+        return error.code
+    return "INTERNAL_{}".format(type(error).__name__.upper())
+
+
+def _validar_cron(authorization: Optional[str]) -> str:
+    request_id = correlation_id()
+    _load_root_env()
+    secreto = os.environ.get("CRON_SECRET")
+    if not secreto:
+        error = OperationalError(
+            "configuration", "CONFIG_CRON_SECRET_MISSING",
+            "Falta configuración de cron", retryable=False,
+        )
+        raise _cron_http_error(error, request_id, "CONFIG_CRON_SECRET_MISSING")
+    esperado = "Bearer {}".format(secreto)
+    if not authorization or not hmac.compare_digest(authorization, esperado):
+        error = OperationalError(
+            "authentication", "CRON_AUTH_INVALID",
+            "Autenticación de cron inválida", status_code=403, retryable=False,
+        )
+        raise _cron_http_error(error, request_id, "CRON_AUTH_INVALID")
+    return request_id
+
+
 def _fecha_local_partido(partido: Dict[str, object]) -> str:
     fecha_texto = str(partido.get("fecha", ""))
     try:
@@ -216,18 +288,16 @@ def _cuotas_cache_vigente(cuotas: object) -> bool:
     return 0 <= edad < limite
 
 
-def _guardar_historico(partidos: list) -> None:
-    """Persist first/closing pre-match snapshots and update settlements as results arrive."""
-    ruta = _ruta_historico()
-    try:
-        contenido, etag = read_history(ruta)
-        archivados = contenido.get("partidos", [])
-    except Exception as error:
-        print("No se pudo leer el histórico persistente:", error)
-        contenido, etag, archivados = {"partidos": []}, None, []
+def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[Dict[str, object], bool]:
+    """Merge updates in place without dropping any pre-existing history row."""
+    archivados = contenido.get("partidos", [])
     if not isinstance(archivados, list):
-        archivados = []
-    por_clave = {_clave_partido(p): p for p in archivados if isinstance(p, dict)}
+        raise HistoryReadError("El campo partidos del histórico no es una lista")
+    por_clave = {}
+    for existente in archivados:
+        if isinstance(existente, dict):
+            por_clave.setdefault(_clave_partido(existente), existente)
+    combinado = list(archivados)
     cambio = False
     for partido in partidos:
         if not isinstance(partido, dict) or not isinstance(partido.get("picks_valor"), list):
@@ -283,13 +353,7 @@ def _guardar_historico(partidos: list) -> None:
                 for item in predicciones
             ):
                 predicciones.append(snapshot)
-        # Keep a bounded audit trail per fixture while preserving original and closing snapshots.
-        if len(predicciones) > 60:
-            importantes = [
-                item for item in predicciones
-                if isinstance(item, dict) and item.get("tipo_captura") in {"primera_sugerencia", "cierre_prepartido_15m"}
-            ]
-            predicciones = importantes + [item for item in predicciones if item not in importantes][-60 + len(importantes):]
+        # Snapshots are an immutable evidence trail. Do not trim or rewrite them.
         actual["predicciones"] = predicciones
         if anterior:
             picks_anteriores = {
@@ -334,18 +398,39 @@ def _guardar_historico(partidos: list) -> None:
             if json.dumps(anterior, ensure_ascii=False, sort_keys=True) != anterior_json:
                 anterior["actualizado_en"] = datetime.now(ZoneInfo("UTC")).isoformat()
                 cambio = True
-            por_clave[clave] = anterior
+            # Existing records remain in their original list position. We only
+            # enrich the matching fixture; unrelated/duplicate legacy rows stay.
         else:
             actual["actualizado_en"] = datetime.now(ZoneInfo("UTC")).isoformat()
+            combinado.append(actual)
             por_clave[clave] = actual
             cambio = True
-    if not cambio:
-        return
-    try:
-        contenido["partidos"] = list(por_clave.values())
-        write_history(contenido, ruta, expected_etag=etag)
-    except Exception as error:
-        print("No se pudo guardar el histórico persistente:", error)
+    if cambio:
+        salida = dict(contenido)
+        salida["partidos"] = combinado
+        return salida, True
+    return contenido, False
+
+
+def _guardar_historico(partidos: list, max_intentos: int = 4) -> None:
+    """Merge and persist with bounded ETag retries; fail closed on every storage error."""
+    ruta = _ruta_historico()
+    for intento in range(1, max_intentos + 1):
+        # A read error intentionally propagates. Never replace it with an empty
+        # payload, which could erase Blob data on the subsequent write.
+        contenido, etag = read_history(ruta)
+        combinado, cambio = _combinar_historico(contenido, partidos)
+        if not cambio:
+            return
+        try:
+            write_history(combinado, ruta, expected_etag=etag)
+            return
+        except HistoryConflictError:
+            if intento == max_intentos:
+                raise
+            # Re-read and merge again on the next iteration. No blind overwrite.
+            continue
+    raise HistoryConflictError("Se agotaron los reintentos de concurrencia del histórico")
 
 
 def liquidar_mercado(
@@ -510,7 +595,7 @@ def obtener_partidos_hoy(
 
 
 @app.get("/api/partidos")
-def obtener_partidos_api() -> Dict[str, object]:
+def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
     """Serve today's match file enriched with value picks and final results."""
     ruta_partidos = Path(__file__).resolve().parent / "partidos_hoy.json"
     try:
@@ -518,6 +603,7 @@ def obtener_partidos_api() -> Dict[str, object]:
             datos = json.load(archivo)
         if not isinstance(datos, dict) or not isinstance(datos.get("partidos"), list):
             return {"partidos": [], "picks_valor": []}
+        datos["error_api"] = False
 
         hoy = datetime.now(ZoneInfo("America/Bogota")).date()
         partidos = []
@@ -526,7 +612,9 @@ def obtener_partidos_api() -> Dict[str, object]:
             partidos = obtener_cartelera_diaria(hoy)
             cartelera_actualizada = bool(partidos)
         except Exception as error:
-            print("Error cargando cartelera diaria; usando el archivo manual:", error)
+            datos["error_api"] = True
+            datos["error_code"] = _error_code(error)
+            print(json.dumps({"event": "cartelera_failure", "code": datos["error_code"]}, sort_keys=True))
         if not cartelera_actualizada:
             partidos = [
                 partido for partido in datos["partidos"]
@@ -536,12 +624,12 @@ def obtener_partidos_api() -> Dict[str, object]:
                 resultados_api = obtener_resultados_partidos(partidos)
                 datos["error_api"] = False
             except Exception as error:
-                print("Error API:", error)
-                resultados_api = []
                 datos["error_api"] = True
+                datos["error_code"] = _error_code(error)
+                print(json.dumps({"event": "manual_results_failure", "code": datos["error_code"]}, sort_keys=True))
+                resultados_api = []
         else:
             resultados_api = []
-            datos["error_api"] = False
             datos["total_partidos_api"] = len(partidos)
             # Keep the manually selected prior-day fixtures in the settlement flow
             # so they can be archived even after the live board advances to today.
@@ -556,7 +644,9 @@ def obtener_partidos_api() -> Dict[str, object]:
                 try:
                     resultados_api = obtener_resultados_partidos(previos_manuales)
                 except Exception as error:
-                    print("Error actualizando partidos previos seleccionados:", error)
+                    datos["error_api"] = True
+                    datos["error_code"] = _error_code(error)
+                    print(json.dumps({"event": "prior_results_failure", "code": datos["error_code"]}, sort_keys=True))
                 partidos.extend(previos_manuales)
 
         for partido in partidos:
@@ -768,7 +858,9 @@ def obtener_partidos_api() -> Dict[str, object]:
             partido["liga_elegible_datos_reales"] = elegible
             # Keep collecting pre-match evidence for configured leagues while they
             # build enough verified results to pass the public-data quality gate.
-            partido["captura_habilitada"] = not bool(partido.get("es_finalizado"))
+            partido["captura_habilitada"] = (
+                bool(registrar_capturas) and not bool(partido.get("es_finalizado"))
+            )
             if not elegible and not partido.get("es_finalizado"):
                 partido["mensaje"] = "Liga en validación: cobertura insuficiente de estadísticas finales confirmadas"
         _guardar_historico(partidos)
@@ -844,13 +936,7 @@ def capturar_sugerencias_prepartido(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> Dict[str, object]:
     """Capture a first forecast and a final pre-match snapshot without browser traffic."""
-    _load_root_env()
-    secreto = os.environ.get("CRON_SECRET")
-    if not secreto:
-        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
-    esperado = "Bearer {}".format(secreto)
-    if not authorization or not hmac.compare_digest(authorization, esperado):
-        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
+    request_id = _validar_cron(authorization)
 
     ahora = datetime.now(ZoneInfo("UTC"))
     hoy = ahora.astimezone(ZoneInfo("America/Bogota")).date()
@@ -858,8 +944,7 @@ def capturar_sugerencias_prepartido(
         cartelera = obtener_cartelera_diaria(hoy, incluir_resultados=False)
         historial, _ = read_history(_ruta_historico())
     except Exception as error:
-        print("Error preparando capturas prepartido:", error)
-        raise HTTPException(status_code=503, detail="No se pudo consultar la cartelera y el histórico.")
+        raise _cron_http_error(error, request_id, "CAPTURE_PREPARATION_FAILED") from error
 
     archivados = historial.get("partidos", []) if isinstance(historial, dict) else []
     por_fixture = {
@@ -914,11 +999,15 @@ def capturar_sugerencias_prepartido(
         candidatos.append(partido)
 
     if candidatos:
-        seleccionar_picks_dia(candidatos, archivados)
-        _guardar_historico(candidatos)
+        try:
+            seleccionar_picks_dia(candidatos, archivados)
+            _guardar_historico(candidatos)
+        except Exception as error:
+            raise _cron_http_error(error, request_id, "CAPTURE_PERSISTENCE_FAILED") from error
 
     return {
         "ok": True,
+        "correlation_id": request_id,
         "ejecutado_en": ahora.isoformat(timespec="seconds"),
         "partidos_en_cartelera": len(cartelera),
         "ligas_elegibles": sum(1 for dato in cobertura.values() if dato.get("elegible")),
@@ -941,15 +1030,19 @@ def actualizar_partidos_automaticamente(
     Vercel Cron calls this endpoint on a schedule. The bearer token keeps the
     update route from being triggered by arbitrary public requests.
     """
-    _load_root_env()
-    secreto = os.environ.get("CRON_SECRET")
-    if not secreto:
-        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
-    esperado = "Bearer {}".format(secreto)
-    if not authorization or not hmac.compare_digest(authorization, esperado):
-        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
+    request_id = _validar_cron(authorization)
 
-    datos = obtener_partidos_api()
+    try:
+        datos = obtener_partidos_api(registrar_capturas=False)
+    except Exception as error:
+        raise _cron_http_error(error, request_id, "RESULT_UPDATE_FAILED") from error
+    if datos.get("error_api"):
+        provider_code = str(datos.get("error_code") or "API_PROVIDER_FAILURE")
+        error = OperationalError(
+            "api_football", provider_code, "No se completó la actualización oficial",
+            retryable=provider_code in {"API_NETWORK_FAILURE", "API_TIMEOUT", "API_PROVIDER_5XX"},
+        )
+        raise _cron_http_error(error, request_id, "RESULT_UPDATE_FAILED")
     partidos = datos.get("partidos", []) if isinstance(datos, dict) else []
     finalizados = [
         partido for partido in partidos
@@ -960,14 +1053,15 @@ def actualizar_partidos_automaticamente(
         for pick in partido.get("picks_valor", []) if isinstance(pick, dict)
     ]
     return {
-        "ok": not bool(datos.get("error_api")),
+        "ok": True,
+        "correlation_id": request_id,
         "ejecutado_en": datetime.now(ZoneInfo("America/Bogota")).isoformat(timespec="seconds"),
         "partidos_procesados": len(partidos),
         "partidos_finalizados": len(finalizados),
         "mercados_liquidados": sum(
             1 for pick in picks if pick.get("resultado_pick") in {"GANADO", "PERDIDO"}
         ),
-        "error_api": bool(datos.get("error_api")),
+        "error_api": False,
     }
 
 
@@ -976,31 +1070,32 @@ def evaluar_modelo_automaticamente(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> Dict[str, object]:
     """Recompute forward-only market metrics after fixtures/results are refreshed."""
-    _load_root_env()
-    secreto = os.environ.get("CRON_SECRET")
-    if not secreto:
-        raise HTTPException(status_code=503, detail="CRON_SECRET no está configurado.")
-    esperado = "Bearer {}".format(secreto)
-    if not authorization or not hmac.compare_digest(authorization, esperado):
-        raise HTTPException(status_code=403, detail="Autorización de cron inválida.")
-    try:
-        historial, etag = read_history(_ruta_historico())
-        partidos = historial.get("partidos", []) if isinstance(historial, dict) else []
-        partidos = [
-            partido for partido in partidos
-            if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
-        ]
-        informe = resumir_evidencia(partidos)
-        informe["evaluado_en"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        informe["metodo"] = "Evaluación prospectiva: captura prepartido inmutable, resultado oficial y cuota real de cierre cuando está disponible."
-        contenido = historial if isinstance(historial, dict) else {"partidos": []}
-        contenido["evaluacion_automatica"] = informe
-        write_history(contenido, _ruta_historico(), expected_etag=etag)
-    except Exception as error:
-        print("No se pudo ejecutar o guardar la evaluación automática:", error)
-        raise HTTPException(status_code=503, detail="La evaluación automática no pudo guardarse.")
+    request_id = _validar_cron(authorization)
+    informe = None
+    partidos = []
+    for intento in range(1, 5):
+        try:
+            historial, etag = read_history(_ruta_historico())
+            partidos = historial.get("partidos", []) if isinstance(historial, dict) else []
+            partidos = [
+                partido for partido in partidos
+                if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
+            ]
+            informe = resumir_evidencia(partidos)
+            informe["evaluado_en"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            informe["metodo"] = "Evaluación prospectiva: snapshot anterior al inicio, resultado oficial y cuota real de cierre cuando está disponible."
+            contenido = dict(historial) if isinstance(historial, dict) else {"partidos": []}
+            contenido["evaluacion_automatica"] = informe
+            write_history(contenido, _ruta_historico(), expected_etag=etag)
+            break
+        except HistoryConflictError as error:
+            if intento == 4:
+                raise _cron_http_error(error, request_id, "EVALUATION_STORAGE_CONFLICT") from error
+        except Exception as error:
+            raise _cron_http_error(error, request_id, "EVALUATION_FAILED") from error
     return {
         "ok": True,
+        "correlation_id": request_id,
         "evaluado_en": informe["evaluado_en"],
         "partidos_evaluados": len(partidos),
         "mercados_evaluados": len(informe.get("mercados", [])),

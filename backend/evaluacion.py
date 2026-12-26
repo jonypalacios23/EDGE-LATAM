@@ -194,11 +194,48 @@ def _wilson(aciertos: int, total: int) -> Optional[List[float]]:
     return [max(0.0, centro - margen), min(1.0, centro + margen)]
 
 
+def _datetime_utc(value: object) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _snapshot_temporalmente_valido(snapshot: Dict[str, object], partido: Dict[str, object]) -> bool:
+    if snapshot.get("pre_partido") is not True:
+        return False
+    capturado = _datetime_utc(snapshot.get("capturado_en"))
+    inicio = _datetime_utc(partido.get("fecha"))
+    return bool(capturado and inicio and capturado < inicio)
+
+
+def _probabilidad_valida(snapshot: Dict[str, object]) -> bool:
+    try:
+        probability = float(snapshot.get("probabilidad_modelo"))
+    except (TypeError, ValueError):
+        return False
+    return 0 < probability < 1 and bool(snapshot.get("modelo_version"))
+
+
 def resumir_evidencia(partidos: object) -> Dict[str, object]:
     """Evaluate immutable pre-match snapshots against official results only."""
     rows = partidos if isinstance(partidos, list) else []
     grupos: Dict[Tuple[str, str], Dict[str, object]] = {}
     ahora = datetime.now(timezone.utc)
+    clasificacion = {
+        "prospectivas_verificables": 0,
+        "historicas_legacy": 0,
+        "incompletas": 0,
+        "pendientes_resultado_oficial": 0,
+        "no_evaluables": 0,
+        "evaluables_calibracion": 0,
+        "evaluables_rendimiento_economico": 0,
+    }
     for partido in rows:
         if not isinstance(partido, dict):
             continue
@@ -208,17 +245,24 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
         resultados = _resultado_oficial(partido.get("picks_valor"))
         historico = partido.get("predicciones") if isinstance(partido.get("predicciones"), list) else []
         snapshots_por_tipo: Dict[str, List[Dict[str, object]]] = {}
+        snapshots_por_tipo_todos: Dict[str, List[Dict[str, object]]] = {}
         for snapshot in historico:
-            if not isinstance(snapshot, dict) or snapshot.get("pre_partido") is not True:
+            if not isinstance(snapshot, dict):
                 continue
             capturado = snapshot.get("capturado_en")
             for mercado in snapshot.get("mercados", []):
                 if isinstance(mercado, dict):
-                    snapshots_por_tipo.setdefault(str(mercado.get("tipo")), []).append({
+                    entrada = {
                         **mercado, "capturado_en": capturado,
                         "modelo_version": snapshot.get("modelo_version"),
                         "tipo_captura": snapshot.get("tipo_captura"),
-                    })
+                        "pre_partido": snapshot.get("pre_partido"),
+                        "snapshot_id": snapshot.get("snapshot_id"),
+                    }
+                    tipo_snapshot = str(mercado.get("tipo"))
+                    snapshots_por_tipo_todos.setdefault(tipo_snapshot, []).append(entrada)
+                    if _snapshot_temporalmente_valido(snapshot, partido):
+                        snapshots_por_tipo.setdefault(tipo_snapshot, []).append(entrada)
         for tipo in MERCADOS_EVALUABLES:
             snapshots = snapshots_por_tipo.get(tipo, [])
             snapshots.sort(key=lambda snap: str(snap.get("capturado_en") or ""))
@@ -244,30 +288,53 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                 "pronosticos_validacion": [], "pronosticos_legacy": 0,
                 "pronosticos_pareados": [], "decisiones": [],
             })
+            todos_tipo = snapshots_por_tipo_todos.get(tipo, [])
             if pick_actual and pick_actual.get("resultado_pick") in {"GANADO", "PERDIDO"}:
                 if pick_actual.get("resultado_estimado") is True:
                     grupo["resultados_estimados_ignorados"] += 1
-                elif tipo in resultados:
+                elif tipo in resultados and snapshot_final and _probabilidad_valida(snapshot_final):
                     grupo["partidos_finalizados_oficiales"] += 1
-                    if snapshot_final and snapshot_final.get("tipo_captura") == "cierre_prepartido_15m":
+                    if snapshot_final.get("tipo_captura") == "cierre_prepartido_15m":
                         grupo["capturas_cierre_prepartido_evaluadas"] += 1
-                    prob = (snapshot_final or {}).get(
-                        "probabilidad_modelo",
-                        pick_actual.get("probabilidad_base"),
-                    )
+                    prob = snapshot_final.get("probabilidad_modelo")
                     try:
                         prob = float(prob)
                         if 0 < prob < 1:
                             grupo["pronosticos_validacion"].append((prob, int(pick_actual["resultado_pick"] == "GANADO")))
-                            if snapshot_final is None:
-                                grupo["pronosticos_legacy"] += 1
                     except (TypeError, ValueError):
                         pass
-            else:
+                elif tipo in resultados:
+                    grupo["pronosticos_legacy"] += 1
+            elif any(
+                _probabilidad_valida(snap)
+                for snap in snapshots_por_tipo.get(tipo, [])
+            ):
                 grupo["pendientes_sin_resultado"] += 1
+            # Classification is derived only. Source rows and snapshots are untouched.
+            temporal = [snap for snap in snapshots_por_tipo.get(tipo, []) if _probabilidad_valida(snap)]
+            if temporal:
+                if tipo in resultados and pick_actual and pick_actual.get("resultado_estimado") is not True:
+                    clasificacion["prospectivas_verificables"] += 1
+                    clasificacion["evaluables_calibracion"] += 1
+                elif pick_actual and pick_actual.get("resultado_estimado") is True:
+                    clasificacion["no_evaluables"] += 1
+                else:
+                    clasificacion["pendientes_resultado_oficial"] += 1
+            elif todos_tipo:
+                if any(_snapshot_temporalmente_valido(
+                    {
+                        "pre_partido": item.get("pre_partido"),
+                        "capturado_en": item.get("capturado_en"),
+                    }, partido
+                ) for item in todos_tipo):
+                    clasificacion["incompletas"] += 1
+                else:
+                    clasificacion["no_evaluables"] += 1
+            else:
+                clasificacion["historicas_legacy"] += 1
             exactos = [
                 snap for snap in cierres
-                if snap.get("cuotas_reales_pareadas") is True
+                if snap.get("cuotas_reales_pareadas") is True and _probabilidad_valida(snap)
             ]
             if exactos and tipo in resultados:
                 snap = exactos[-1]
@@ -282,6 +349,7 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                 pick = resultados[tipo]
                 acierto = pick["resultado_pick"] == "GANADO"
                 grupo["pronosticos_pareados"].append((p_model, p_market, int(acierto)))
+                clasificacion["evaluables_rendimiento_economico"] += 1
                 recomendada = snap.get("recomendacion") == "APUESTA"
                 retorno = cuota - 1.0 if acierto else -1.0
                 grupo["decisiones"].append((recomendada, acierto, retorno))
@@ -318,10 +386,12 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
         "generado_en": ahora.isoformat(),
         "politica": {
             "resultados_estimados_cuentan_como_oficiales": False,
+            "legacy_incluido_en_metricas_prospectivas": False,
             "umbral_modelo_conteo": MIN_MUESTRA_CONTEO,
             "umbral_revision_piloto": MIN_MUESTRA_PILOTO,
             "declaracion_edge_confirmado": False,
             "nota": "Un umbral de muestra habilita evaluación, no prueba rentabilidad. El ROI requiere cuotas reales capturadas antes del partido.",
         },
+        "clasificacion_observaciones": clasificacion,
         "mercados": salida,
     }

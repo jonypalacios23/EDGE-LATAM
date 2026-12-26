@@ -13,6 +13,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .operation_errors import OperationalError
+else:
+    from operation_errors import OperationalError
+
 
 API_BASE = "https://v3.football.api-sports.io"
 API_KEY_ENV = "API_FOOTBALL_KEY"
@@ -80,7 +85,10 @@ def _load_api_key(env_path: Optional[Path] = None) -> Optional[str]:
 def _headers() -> Dict[str, str]:
     api_key = _load_api_key()
     if not api_key:
-        raise RuntimeError("Falta API_FOOTBALL_KEY en variable de entorno o archivo .env")
+        raise OperationalError(
+            "api_football", "CONFIG_API_KEY_MISSING",
+            "API-Football no está configurada", retryable=False,
+        )
     return {"x-apisports-key": api_key, "Accept": "application/json"}
 
 
@@ -261,16 +269,51 @@ def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object
             status = response.getcode()
             body = response.read().decode("utf-8", errors="replace")
     except HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError("API-Football status {} body: {}".format(error.code, body)) from error
+        try:
+            error.read()
+        except Exception:
+            pass
+        if error.code == 429:
+            code, retryable = "API_QUOTA_EXHAUSTED", False
+        elif error.code in {401, 403}:
+            code, retryable = "API_AUTH_INVALID", False
+        elif error.code >= 500:
+            code, retryable = "API_PROVIDER_5XX", True
+        else:
+            code, retryable = "API_PROVIDER_REJECTED", False
+        raise OperationalError(
+            "api_football", code, "API-Football devolvió HTTP {}".format(error.code),
+            status_code=503, retryable=retryable, provider_status=error.code,
+        ) from error
     except URLError as error:
-        raise RuntimeError("API-Football request failed: {}".format(error)) from error
+        raise OperationalError(
+            "api_football", "API_NETWORK_FAILURE", "No se pudo conectar con API-Football",
+            retryable=True,
+        ) from error
+    except TimeoutError as error:
+        raise OperationalError(
+            "api_football", "API_TIMEOUT", "API-Football agotó el tiempo de espera",
+            retryable=True,
+        ) from error
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as error:
-        raise RuntimeError("API-Football status {} body: {}".format(status, body)) from error
+        raise OperationalError(
+            "api_football", "API_INVALID_RESPONSE", "API-Football devolvió JSON inválido",
+            retryable=False, provider_status=status,
+        ) from error
     if payload.get("errors"):
-        raise RuntimeError("API-Football status {} errors/body: {}".format(status, json.dumps(payload, ensure_ascii=False)))
+        texto_error = json.dumps(payload.get("errors"), ensure_ascii=False).casefold()
+        if any(palabra in texto_error for palabra in ("quota", "limit", "too many", "requests")):
+            code, retryable = "API_QUOTA_EXHAUSTED", False
+        elif any(palabra in texto_error for palabra in ("key", "authorization", "credential", "token")):
+            code, retryable = "API_AUTH_INVALID", False
+        else:
+            code, retryable = "API_PROVIDER_REJECTED", False
+        raise OperationalError(
+            "api_football", code, "API-Football reportó un error de proveedor",
+            retryable=retryable, provider_status=status,
+        )
     return payload
 
 

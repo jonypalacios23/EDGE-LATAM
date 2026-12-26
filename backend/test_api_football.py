@@ -125,6 +125,8 @@ def probar_endpoint_conecta_odds_y_marca_estimacion():
          patch("main.obtener_resultados_partidos", return_value=[]), \
          patch("main.obtener_resultado_por_fixture_id", return_value=None), \
          patch("main.obtener_cuotas_fixture", return_value=cuotas) as consultar_cuotas, \
+         patch("main.liga_elegible", return_value=True), \
+         patch("main.partido_en_liga_habilitada", return_value=True), \
          patch("main._guardar_historico"):
         respuesta = obtener_partidos_api()
     consultar_cuotas.assert_called_once_with(444)
@@ -157,6 +159,8 @@ def probar_reutiliza_odds_guardadas_entre_instancias():
          patch("main.obtener_resultados_partidos", return_value=[]), \
          patch("main.obtener_resultado_por_fixture_id", return_value=None), \
          patch("main.obtener_cuotas_fixture") as consultar_cuotas, \
+         patch("main.liga_elegible", return_value=True), \
+         patch("main.partido_en_liga_habilitada", return_value=True), \
          patch("main._guardar_historico"):
         respuesta = obtener_partidos_api()
     consultar_cuotas.assert_not_called()
@@ -208,7 +212,8 @@ def probar_sin_coincidencia_conserva_prediccion_guardada():
         "local": "Otro local",
         "visitante": "Otro visitante",
     }
-    with patch("main.obtener_resultados_partidos", return_value=[resultado_ajeno]):
+    with patch("main.obtener_resultados_partidos", return_value=[resultado_ajeno]), \
+         patch("main.partido_en_liga_habilitada", return_value=True):
         response = obtener_partidos_hoy(local=boca["local"], visitante=boca["visitante"])
     response_boca = response["partidos"][0]
     assert response_boca["resultado_real"] is None
@@ -234,8 +239,8 @@ def probar_api_key_desde_entorno_o_env_local():
     ):
         try:
             _headers()
-        except RuntimeError as error:
-            assert str(error) == "Falta API_FOOTBALL_KEY en variable de entorno o archivo .env"
+        except Exception as error:
+            assert getattr(error, "code", None) == "CONFIG_API_KEY_MISSING"
             return
     raise AssertionError("Debía fallar cuando no hay clave en entorno ni en .env")
 
