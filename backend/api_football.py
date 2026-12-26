@@ -14,8 +14,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
+    from .api_quota import api_process, record_response_headers, reserve_api_request
     from .operation_errors import OperationalError
 else:
+    from api_quota import api_process, record_response_headers, reserve_api_request
     from operation_errors import OperationalError
 
 
@@ -247,6 +249,14 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
         with _ODDS_LOCK:
             _ODDS_CACHE[fixture] = (ahora, odds, True)
         return odds
+    except OperationalError as error:
+        if error.code.startswith("API_QUOTA_"):
+            raise
+        print("Error API-Football odds fixture={}: {}".format(fixture, error))
+        odds = {"_meta": {"capturada_en": datetime.now(timezone.utc).isoformat(), "api_ok": False}}
+        with _ODDS_LOCK:
+            _ODDS_CACHE[fixture] = (ahora, odds, False)
+        return odds
     except Exception as error:
         print("Error API-Football odds fixture={}: {}".format(fixture, error))
         odds = {
@@ -263,12 +273,16 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
 
 def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object]:
     url = "{}/{}?{}".format(API_BASE, path.lstrip("/"), urlencode(params))
-    request = Request(url, headers=_headers())
+    request_headers = _headers()
+    reserve_api_request()
+    request = Request(url, headers=request_headers)
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             status = response.getcode()
             body = response.read().decode("utf-8", errors="replace")
+            record_response_headers(getattr(response, "headers", {}), status)
     except HTTPError as error:
+        record_response_headers(getattr(error, "headers", {}), error.code)
         try:
             error.read()
         except Exception:
@@ -283,7 +297,8 @@ def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object
             code, retryable = "API_PROVIDER_REJECTED", False
         raise OperationalError(
             "api_football", code, "API-Football devolvió HTTP {}".format(error.code),
-            status_code=503, retryable=retryable, provider_status=error.code,
+            status_code=429 if error.code == 429 else 503,
+            retryable=retryable, provider_status=error.code,
         ) from error
     except URLError as error:
         raise OperationalError(
@@ -371,6 +386,10 @@ def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
                 1 for event in events
                 if isinstance(event, dict) and str(event.get("type", "")).casefold() == "card"
             )
+    except OperationalError as error:
+        if error.code.startswith("API_QUOTA_"):
+            raise
+        print("API-Football events fixture={} error: {}".format(fixture_id, error))
     except Exception as error:
         print("API-Football events fixture={} error: {}".format(fixture_id, error))
 
@@ -441,6 +460,18 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
     if isinstance(fixture.get("id"), int) and state in {"en_juego", "finalizado"}:
         try:
             result.update(_stats_for_fixture(fixture["id"]))
+        except OperationalError as error:
+            if error.code.startswith("API_QUOTA_"):
+                raise
+            result.update({
+                "corners_total": None,
+                "tarjetas_total": None,
+                "tarjetas_amarillas_total": None,
+                "tarjetas_rojas_total": None,
+                "tiros_a_puerta_total": None,
+                "error_estadisticas": str(error),
+                "fuente_estadisticas": "API-Football",
+            })
         except Exception as error:
             result.update({
                 "corners_total": None,
@@ -490,6 +521,11 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
                     )
                     response = payload.get("response", [])
                     requests_cache[cache_key] = response if isinstance(response, list) else []
+                except OperationalError as error:
+                    if error.code.startswith("API_QUOTA_"):
+                        raise
+                    print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
+                    requests_cache[cache_key] = []
                 except Exception as error:
                     print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
                     # Keep processing the other fixtures so one failed lookup cannot blank the full slate.

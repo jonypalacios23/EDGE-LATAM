@@ -3,16 +3,18 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import copy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 import api_football
+import api_quota
 import historico_storage
 import main
 from historico_storage import HistoryConfigurationError, HistoryConflictError, HistoryReadError
-from operation_errors import OperationalError
+from operation_errors import OperationalError, SnapshotIntegrityConflict
 
 
 def _nuevo_partido(fixture_id: int) -> dict:
@@ -144,7 +146,72 @@ def test_captura_repetida_no_duplica_snapshot_y_no_mutacion_original():
     assert partido["picks_valor"][0]["probabilidad_base"] == original_probability
 
 
+def test_snapshot_mismo_id_y_contenido_inmutable_es_idempotente_ignora_metadata():
+    partido = _nuevo_partido(7006)
+    capturado = datetime.now(timezone.utc) - timedelta(minutes=2)
+    original = main.crear_snapshot(partido, ahora=capturado)
+    repetido = main.crear_snapshot(partido, ahora=capturado + timedelta(seconds=30))
+    assert original["snapshot_id"] == repetido["snapshot_id"]
+    assert original["capturado_en"] != repetido["capturado_en"]
+    match = dict(partido, captura_habilitada=True)
+    previo = {
+        "fixture_id": partido["fixture_id"], "fecha": partido["fecha"],
+        "local": partido["local"], "visitante": partido["visitante"],
+        "picks_valor": partido["picks_valor"], "predicciones": [original],
+    }
+    merged, _ = main._combinar_historico({"partidos": [previo]}, [match])
+    assert len(merged["partidos"][0]["predicciones"]) == 1
+    assert merged["partidos"][0]["predicciones"][0] == original
+
+
+def test_snapshot_mismo_id_contenido_distinto_es_conflicto_y_preserva_original():
+    partido = _nuevo_partido(7007)
+    partido["captura_habilitada"] = True
+    original = main.crear_snapshot(partido)
+    conflictivo = copy.deepcopy(original)
+    conflictivo["mercados"][0]["probabilidad_modelo"] = 0.99
+    anterior = {
+        "fixture_id": partido["fixture_id"], "fecha": partido["fecha"],
+        "local": partido["local"], "visitante": partido["visitante"],
+        "picks_valor": partido["picks_valor"], "predicciones": [conflictivo],
+    }
+    before = copy.deepcopy(anterior)
+    try:
+        main._combinar_historico({"partidos": [anterior]}, [partido])
+    except SnapshotIntegrityConflict as error:
+        assert error.code == "SNAPSHOT_ID_CONTENT_CONFLICT"
+        assert error.status_code == 409
+    else:
+        raise AssertionError("El mismo ID con evidencia distinta debe ser conflicto")
+    assert anterior == before
+
+
+def test_conflicto_snapshot_impide_escritura_de_historico():
+    partido = _nuevo_partido(7008)
+    partido["captura_habilitada"] = True
+    snapshot = main.crear_snapshot(partido)
+    snapshot["mercados"][0]["probabilidad_modelo"] = 0.99
+    historial = {
+        "partidos": [{
+            "fixture_id": partido["fixture_id"], "fecha": partido["fecha"],
+            "local": partido["local"], "visitante": partido["visitante"],
+            "picks_valor": partido["picks_valor"], "predicciones": [snapshot],
+        }]
+    }
+    with patch.object(main, "_ruta_historico", return_value=Path("unused.json")), \
+         patch.object(main, "read_history", return_value=(historial, "etag-1")), \
+         patch.object(main, "write_history") as write:
+        try:
+            main._guardar_historico([partido])
+        except SnapshotIntegrityConflict as error:
+            assert error.code == "SNAPSHOT_ID_CONTENT_CONFLICT"
+        else:
+            raise AssertionError("El conflicto debe propagarse al guardado")
+    write.assert_not_called()
+
+
 def test_proveedor_403_y_429_clasificados_sin_cuerpo_o_secreto():
+    api_quota.reset_memory_state_for_tests()
     with patch.object(api_football, "_headers", return_value={"x-apisports-key": "not-logged"}), \
          patch.object(api_football, "urlopen", side_effect=HTTPError("https://example.invalid", 403, "forbidden", {}, None)):
         try:
@@ -167,6 +234,7 @@ def test_proveedor_403_y_429_clasificados_sin_cuerpo_o_secreto():
 
 
 def test_proveedor_503_timeout_conexion_perdida_y_configuracion():
+    api_quota.reset_memory_state_for_tests()
     for status, expected_code, retryable in (
         (503, "API_PROVIDER_5XX", True),
         (403, "API_AUTH_INVALID", False),
@@ -261,6 +329,10 @@ def test_workflow_tiene_jobs_independientes_y_no_se_activa_en_pr():
     assert "needs:" not in jobs
     assert "pull_request:" not in workflow
     assert '"*/15 * * * *"' in workflow
+    assert "authorize_production:" in workflow
+    assert "default: false" in workflow
+    assert workflow.count("vars.EDGE_AUTOMATIONS_ENABLED == 'true'") == 3
+    assert workflow.count("inputs.authorize_production == true") == 3
     vercel = (Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8")
     assert '"crons"' not in vercel
 
@@ -273,6 +345,9 @@ def ejecutar():
         test_vercel_sin_blob_no_cae_a_archivo_local,
         test_conflicto_etag_relee_combina_y_reintenta_sin_perder_filas,
         test_captura_repetida_no_duplica_snapshot_y_no_mutacion_original,
+        test_snapshot_mismo_id_y_contenido_inmutable_es_idempotente_ignora_metadata,
+        test_snapshot_mismo_id_contenido_distinto_es_conflicto_y_preserva_original,
+        test_conflicto_snapshot_impide_escritura_de_historico,
         test_proveedor_403_y_429_clasificados_sin_cuerpo_o_secreto,
         test_proveedor_503_timeout_conexion_perdida_y_configuracion,
         test_error_persistencia_blob_se_propaga_y_conflicto_se_distingue,

@@ -4,8 +4,13 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
-  # Deliberately no pull_request or feature-branch push trigger: reviewing this
-  # branch must never call production endpoints or consume provider quota.
+    inputs:
+      authorize_production:
+        description: "Confirmar explícitamente una ejecución productiva autorizada"
+        required: true
+        default: false
+        type: boolean
+  # Main pushes remain inert unless EDGE_AUTOMATIONS_ENABLED is explicitly true.
   push:
     branches:
       - main
@@ -21,6 +26,7 @@ concurrency:
 
 jobs:
   capture:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
     name: Captura prepartido
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -51,6 +57,7 @@ jobs:
           done
 
   update-results:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
     name: Actualización oficial de resultados
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -81,6 +88,7 @@ jobs:
           done
 
   evaluate:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
     name: Evaluación prospectiva guardada
     runs-on: ubuntu-latest
     timeout-minutes: 12

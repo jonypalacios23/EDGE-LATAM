@@ -33,5 +33,19 @@ class OperationalError(RuntimeError):
         }
 
 
+class SnapshotIntegrityConflict(OperationalError):
+    """An existing immutable snapshot ID points to different evidence."""
+
+    def __init__(self, snapshot_id: str) -> None:
+        super().__init__(
+            "snapshot_integrity",
+            "SNAPSHOT_ID_CONTENT_CONFLICT",
+            "Un snapshot existente tiene contenido inmutable distinto",
+            status_code=409,
+            retryable=False,
+        )
+        self.snapshot_id = snapshot_id
+
+
 def correlation_id() -> str:
     return uuid.uuid4().hex

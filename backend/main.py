@@ -15,15 +15,16 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 if __package__:
-    from .operation_errors import OperationalError, correlation_id
+    from .operation_errors import OperationalError, SnapshotIntegrityConflict, correlation_id
 else:
-    from operation_errors import OperationalError, correlation_id
+    from operation_errors import OperationalError, SnapshotIntegrityConflict, correlation_id
 
 if __package__:
     from .calibracion import metricas_calibracion
     from .calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from .evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from .api_football import (
+        api_process,
         buscar_resultado_por_ids,
         obtener_cuotas_fixture,
         obtener_resultado_por_fixture_id,
@@ -45,6 +46,7 @@ else:
     from calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
     from api_football import (
+        api_process,
         buscar_resultado_por_ids,
         obtener_cuotas_fixture,
         obtener_resultado_por_fixture_id,
@@ -69,6 +71,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def contexto_de_consumo_api(request, call_next):
+    ruta = request.url.path
+    procesos = {
+        "/api/cron/capturar-prepartido": "captura_prepartido",
+        "/api/cron/actualizar-partidos": "actualizacion_resultados",
+        "/api/cron/evaluar-modelo": "evaluacion",
+    }
+    proceso = procesos.get(ruta, "lista_publica" if ruta in {"/api/partidos", "/partidos-hoy"} else "api_otro")
+    with api_process(proceso):
+        return await call_next(request)
 
 
 def _contenido_admin() -> str:
@@ -273,6 +288,17 @@ def _clave_partido(partido: Dict[str, object]) -> str:
     )
 
 
+_SNAPSHOT_IMMUTABLE_FIELDS = (
+    "snapshot_id", "modelo_version", "pre_partido", "tipo_captura", "mercados",
+)
+
+
+def _contenido_snapshot_inmutable(snapshot: Dict[str, object]) -> str:
+    """Canonical evidence only; capture time and elapsed minutes are operational metadata."""
+    contenido = {campo: snapshot.get(campo) for campo in _SNAPSHOT_IMMUTABLE_FIELDS}
+    return json.dumps(contenido, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _cuotas_cache_vigente(cuotas: object) -> bool:
     if not isinstance(cuotas, dict) or not isinstance(cuotas.get("_meta"), dict):
         return False
@@ -346,13 +372,29 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
             "odds": partido.get("odds", {}),
             "picks_valor": partido.get("picks_valor", []),
         }
-        for tipo_captura in capturas:
+        # Recreate the current canonical candidate for existing capture types
+        # too. A matching ID with altered immutable fields must not be silently
+        # skipped just because the capture type was already present.
+        tipos_a_verificar = sorted(tipos_captura | set(capturas))
+        for tipo_captura in tipos_a_verificar:
             snapshot = crear_snapshot(partido, tipo_captura=tipo_captura)
-            if snapshot and snapshot.get("pre_partido") and not any(
-                isinstance(item, dict) and item.get("snapshot_id") == snapshot.get("snapshot_id")
-                for item in predicciones
-            ):
-                predicciones.append(snapshot)
+            if snapshot and snapshot.get("pre_partido"):
+                existentes = [
+                    item for item in predicciones
+                    if isinstance(item, dict)
+                    and item.get("snapshot_id") == snapshot.get("snapshot_id")
+                ]
+                if existentes:
+                    nuevo_contenido = _contenido_snapshot_inmutable(snapshot)
+                    if any(
+                        _contenido_snapshot_inmutable(item) != nuevo_contenido
+                        for item in existentes
+                    ):
+                        raise SnapshotIntegrityConflict(str(snapshot.get("snapshot_id")))
+                    # Same ID + same immutable evidence is idempotent. Metadata
+                    # such as captured_at/minutes_before_start may differ safely.
+                elif tipo_captura in capturas:
+                    predicciones.append(snapshot)
         # Snapshots are an immutable evidence trail. Do not trim or rewrite them.
         actual["predicciones"] = predicciones
         if anterior:
@@ -556,6 +598,8 @@ def obtener_partidos_hoy(
                 resultados_api = obtener_resultados_partidos(partidos_api)
                 error_api = False
             except Exception as error:
+                if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                    raise
                 print("Error API:", error)
                 resultados_api = []
                 error_api = True
@@ -612,6 +656,8 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
             partidos = obtener_cartelera_diaria(hoy)
             cartelera_actualizada = bool(partidos)
         except Exception as error:
+            if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                raise
             datos["error_api"] = True
             datos["error_code"] = _error_code(error)
             print(json.dumps({"event": "cartelera_failure", "code": datos["error_code"]}, sort_keys=True))
@@ -624,6 +670,8 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
                 resultados_api = obtener_resultados_partidos(partidos)
                 datos["error_api"] = False
             except Exception as error:
+                if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                    raise
                 datos["error_api"] = True
                 datos["error_code"] = _error_code(error)
                 print(json.dumps({"event": "manual_results_failure", "code": datos["error_code"]}, sort_keys=True))
@@ -644,6 +692,8 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
                 try:
                     resultados_api = obtener_resultados_partidos(previos_manuales)
                 except Exception as error:
+                    if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                        raise
                     datos["error_api"] = True
                     datos["error_code"] = _error_code(error)
                     print(json.dumps({"event": "prior_results_failure", "code": datos["error_code"]}, sort_keys=True))
@@ -700,6 +750,8 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
                             )
                         )
                 except Exception as error:
+                    if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                        raise
                     print(
                         "Error revalidando fixture {} por ID: {}".format(
                             partido.get("fixture_id"), error
@@ -731,6 +783,8 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
                         )
                     )
                 except Exception as error:
+                    if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
+                        raise
                     print(
                         "Error API-Football team/date cross-check fixture={}: {}".format(
                             partido.get("fixture_id"), error
