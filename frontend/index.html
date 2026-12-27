@@ -91,6 +91,7 @@
     .sin-valor { color: #c62828; }
     .con-valor { color: #16803c; font-size: 2.5rem; }
     .error { color: #c62828; }
+    .aviso-desactualizado { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; color: #775600; background: #fff6d8; font-weight: 700; }
     .mercados-completos {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -235,9 +236,9 @@
           <section class="mercado-completo">
             <h2>Córners · Over 9.5</h2>
             <label for="corners_local">Promedio local</label>
-            <input id="corners_local" name="promedio_local" type="number" min="0" step="any" required>
+            <input id="corners_local" name="promedio_local" type="number" min="0" max="27" step="any" title="Máximo admitido: 27 córners por partido" required>
             <label for="corners_visitante">Promedio visitante</label>
-            <input id="corners_visitante" name="promedio_visitante" type="number" min="0" step="any" required>
+            <input id="corners_visitante" name="promedio_visitante" type="number" min="0" max="27" step="any" title="Máximo admitido: 27 córners por partido" required>
             <label for="corners_cuota">Cuota</label>
             <input id="corners_cuota" name="cuota_over_9_5" type="number" min="1.01" step="any" required>
           </section>
@@ -245,9 +246,9 @@
           <section class="mercado-completo">
             <h2>Goles · Over 2.5</h2>
             <label for="goles_local">Promedio local</label>
-            <input id="goles_local" name="promedio_local_goles" type="number" min="0" step="any" required>
+            <input id="goles_local" name="promedio_local_goles" type="number" min="0" max="9" step="any" title="Máximo admitido: 9 goles por partido" required>
             <label for="goles_visitante">Promedio visitante</label>
-            <input id="goles_visitante" name="promedio_visitante_goles" type="number" min="0" step="any" required>
+            <input id="goles_visitante" name="promedio_visitante_goles" type="number" min="0" max="9" step="any" title="Máximo admitido: 9 goles por partido" required>
             <label for="goles_cuota">Cuota</label>
             <input id="goles_cuota" name="cuota_over_2_5" type="number" min="1.01" step="any" required>
           </section>
@@ -255,9 +256,9 @@
           <section class="mercado-completo">
             <h2>Tarjetas · Over 4.5</h2>
             <label for="tarjetas_local">Promedio local</label>
-            <input id="tarjetas_local" name="promedio_local_tarjetas" type="number" min="0" step="any" required>
+            <input id="tarjetas_local" name="promedio_local_tarjetas" type="number" min="0" max="16" step="any" title="Máximo admitido: 16 tarjetas por partido" required>
             <label for="tarjetas_visitante">Promedio visitante</label>
-            <input id="tarjetas_visitante" name="promedio_visitante_tarjetas" type="number" min="0" step="any" required>
+            <input id="tarjetas_visitante" name="promedio_visitante_tarjetas" type="number" min="0" max="16" step="any" title="Máximo admitido: 16 tarjetas por partido" required>
             <label for="tarjetas_cuota">Cuota</label>
             <input id="tarjetas_cuota" name="cuota_over_4_5" type="number" min="1.01" step="any" required>
           </section>
@@ -265,9 +266,9 @@
           <section class="mercado-completo">
             <h2>Tiros a Puerta · Over 8.5</h2>
             <label for="tiros_local">Promedio local</label>
-            <input id="tiros_local" name="promedio_local_tiros" type="number" min="0" step="any" required>
+            <input id="tiros_local" name="promedio_local_tiros" type="number" min="0" max="23" step="any" title="Máximo admitido: 23 tiros a puerta por partido" required>
             <label for="tiros_visitante">Promedio visitante</label>
-            <input id="tiros_visitante" name="promedio_visitante_tiros" type="number" min="0" step="any" required>
+            <input id="tiros_visitante" name="promedio_visitante_tiros" type="number" min="0" max="23" step="any" title="Máximo admitido: 23 tiros a puerta por partido" required>
             <label for="tiros_cuota">Cuota</label>
             <input id="tiros_cuota" name="cuota_over_8_5" type="number" min="1.01" step="any" required>
           </section>
@@ -283,10 +284,10 @@
 
       <form id="formulario">
         <label id="etiqueta_local" for="promedio_local">Promedio local</label>
-        <input id="promedio_local" name="promedio_local" type="number" min="0" step="any" required>
+        <input id="promedio_local" name="promedio_local" type="number" min="0" max="27" step="any" required>
 
         <label id="etiqueta_visitante" for="promedio_visitante">Promedio visitante</label>
-        <input id="promedio_visitante" name="promedio_visitante" type="number" min="0" step="any" required>
+        <input id="promedio_visitante" name="promedio_visitante" type="number" min="0" max="27" step="any" required>
 
         <label id="etiqueta_cuota" for="cuota_over_9_5">Cuota Over 9.5</label>
         <input id="cuota_over_9_5" name="cuota_over_9_5" type="number" min="1.01" step="any" required>
@@ -353,6 +354,7 @@
         campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"],
         etiquetas: ["Promedio local", "Promedio visitante", "Cuota Over 9.5"],
         endpoint: "corners",
+        maximo: 27,
       },
       goles: {
         titulo: "Analizador de goles",
@@ -360,6 +362,7 @@
         campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"],
         etiquetas: ["Promedio local de goles", "Promedio visitante de goles", "Cuota Over 2.5"],
         endpoint: "goles",
+        maximo: 9,
       },
       tarjetas: {
         titulo: "Analizador de tarjetas",
@@ -367,6 +370,7 @@
         campos: ["promedio_local_tarjetas", "promedio_visitante_tarjetas", "cuota_over_4_5"],
         etiquetas: ["Promedio local de tarjetas", "Promedio visitante de tarjetas", "Cuota Over 4.5"],
         endpoint: "tarjetas",
+        maximo: 16,
       },
       tiros: {
         titulo: "Analizador de tiros a puerta",
@@ -374,10 +378,13 @@
         campos: ["promedio_local_tiros", "promedio_visitante_tiros", "cuota_over_8_5"],
         etiquetas: ["Promedio local de tiros a puerta", "Promedio visitante de tiros a puerta", "Cuota Over 8.5"],
         endpoint: "tiros",
+        maximo: 23,
       },
     };
 
     let mercadoActivo = "corners";
+    let analisisCompletoVigente = false;
+    let analisisIndividualVigente = false;
     const valoresPorMercado = Object.fromEntries(
       Object.entries(mercados).map(([clave, mercado]) => [
         clave,
@@ -407,6 +414,7 @@
       document.querySelector("#descripcion").textContent = mercado.descripcion;
       ["#etiqueta_local", "#etiqueta_visitante", "#etiqueta_cuota"].forEach((selector, indice) => {
         document.querySelector(selector).textContent = mercado.etiquetas[indice];
+        entradas[indice].max = indice < 2 ? String(mercado.maximo) : "";
         entradas[indice].name = mercado.campos[indice];
         entradas[indice].id = mercado.campos[indice];
         entradas[indice].value = valoresPorMercado[clave][mercado.campos[indice]];
@@ -419,6 +427,20 @@
         pestana.setAttribute("aria-selected", String(activa));
       });
     }
+
+    function marcarResultadoDesactualizado(elemento, vigente, valor) {
+      if (!valor || !elemento || elemento.hidden) return;
+      let aviso = elemento.querySelector(".aviso-desactualizado");
+      if (!aviso) {
+        aviso = document.createElement("p");
+        aviso.className = "aviso-desactualizado";
+        aviso.setAttribute("role", "status");
+        aviso.textContent = "Resultado desactualizado: cambiaron los parámetros. Analiza de nuevo para actualizarlo.";
+        elemento.prepend(aviso);
+      }
+    }
+    formularioCompleto.addEventListener("input", () => marcarResultadoDesactualizado(resultadoCompleto, analisisCompletoVigente, true));
+    formulario.addEventListener("input", () => marcarResultadoDesactualizado(resultado, analisisIndividualVigente, true));
 
     async function cargarListaHoy() { return cargarPartidosPorLiga(); }
 
@@ -795,51 +817,61 @@
 
     formularioCompleto.addEventListener("submit", async (evento) => {
       evento.preventDefault();
+      if (!formularioCompleto.reportValidity()) return;
       resultadoCompleto.hidden = false;
       resultadoCompleto.className = "";
       resultadoCompleto.textContent = "Analizando los cuatro mercados…";
+      analisisCompletoVigente = false;
       botonCompleto.disabled = true;
 
       const datos = Object.fromEntries(new FormData(formularioCompleto));
-      const equipoLocal = datos.equipo_local;
-      const equipoVisitante = datos.equipo_visitante;
+      const equipoLocal = String(datos.equipo_local || "").trim().replace(/\s+/g, " ");
+      const equipoVisitante = String(datos.equipo_visitante || "").trim().replace(/\s+/g, " ");
+      if (!equipoLocal || !equipoVisitante) {
+        resultadoCompleto.className = "error";
+        resultadoCompleto.textContent = "Escribe los nombres de los dos equipos.";
+        botonCompleto.disabled = false;
+        return;
+      }
+      if (equipoLocal.toLocaleLowerCase() === equipoVisitante.toLocaleLowerCase()) {
+        resultadoCompleto.className = "error";
+        resultadoCompleto.textContent = "El equipo local y el visitante deben ser diferentes.";
+        botonCompleto.disabled = false;
+        return;
+      }
+      const payload = {
+        local: equipoLocal,
+        visitante: equipoVisitante,
+      };
+      for (const mercado of mercadosCompletos) {
+        mercado.campos.forEach((campo) => { payload[campo] = Number(datos[campo]); });
+      }
 
       try {
-        const resultados = await Promise.all(mercadosCompletos.map(async (mercado) => {
-          const payload = Object.fromEntries(
-            mercado.campos.map((campo) => [campo, Number(datos[campo])])
-          );
-          const respuestaAnalisis = await fetch(apiUrl(`/analizar-${mercado.endpoint}`), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const analisis = await respuestaAnalisis.json();
-          if (!respuestaAnalisis.ok) {
-            throw new Error(`${mercado.nombre}: ${analisis.detail || "falló el análisis."}`);
-          }
+        const respuesta = await fetch(apiUrl("/analizar-partido-completo"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const analisisCompleto = await respuesta.json();
+        if (!respuesta.ok) {
+          const detalle = Array.isArray(analisisCompleto.detail)
+            ? analisisCompleto.detail.map((item) => item.msg).join("; ")
+            : analisisCompleto.detail;
+          throw new Error(detalle || "No se pudo completar el análisis.");
+        }
 
-          return { mercado, analisis };
-        }));
-
-        const apuestas = resultados.filter(({ analisis }) => analisis.recomendacion !== "NO HAY VALOR").length;
-        const filas = resultados.map(({ mercado, analisis }) => {
+        const resultados = analisisCompleto.mercados;
+        const apuestas = resultados.filter((analisis) => analisis.recomendacion !== "NO HAY VALOR").length;
+        const filas = resultados.map((analisis) => {
           const mercadoProbabilidad = 1 / analisis.cuota;
           const edge = (analisis.probabilidad - mercadoProbabilidad) * 100;
-          if (analisis.recomendacion === "NO HAY VALOR") {
-            return `
-              <article class="fila-resultado fila-no-apuesta">
-                <strong>${mercado.nombre}</strong><br>
-                ⛔ NO APOSTAR<br>
-                Probabilidad: ${(analisis.probabilidad * 100).toFixed(1)}% · Mercado: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)}%
-              </article>
-            `;
-          }
+          const positivo = analisis.recomendacion !== "NO HAY VALOR";
           return `
-            <article class="fila-resultado fila-apuesta">
-              <strong>${mercado.nombre} · ${mercado.opcion}</strong><br>
-              ✅ APOSTAR<br>
-              Probabilidad: ${(analisis.probabilidad * 100).toFixed(1)}% · Mercado: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: +${edge.toFixed(1)}%
+            <article class="fila-resultado ${positivo ? "fila-apuesta" : "fila-no-apuesta"}">
+              <strong>${analisis.mercado} · ${analisis.opcion}</strong><br>
+              ${positivo ? "✅ APOSTAR" : "⛔ NO APOSTAR"}<br>
+              Probabilidad estimada: ${(analisis.probabilidad * 100).toFixed(1)}% · Probabilidad implícita: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)} pp
             </article>
           `;
         }).join("");
@@ -853,7 +885,8 @@
           <p class="resumen-completo">${resumen}</p>
         `;
         resultadoCompleto.querySelector("#resumen_partido").textContent =
-          `Partido: ${equipoLocal} vs. ${equipoVisitante}`;
+          `Partido: ${analisisCompleto.local} vs. ${analisisCompleto.visitante}`;
+        analisisCompletoVigente = true;
       } catch (error) {
         resultadoCompleto.className = "error";
         resultadoCompleto.textContent = `Error: ${error.message}. Intenta de nuevo.`;
@@ -887,17 +920,22 @@
         const recomendacion = analisis.recomendacion;
         const implicita = 1 / analisis.cuota;
         const edge = (analisis.probabilidad - implicita) * 100;
+        const mercado = mercados[mercadoActivo];
+        const lineaMercado = mercadosCompletos.find((item) => item.endpoint === mercadoActivo);
         resultado.innerHTML = `
+          <p><strong>Mercado evaluado:</strong> ${lineaMercado ? lineaMercado.opcion : ""}</p>
           <div class="metricas">
-            <div><strong>Probabilidad:</strong> ${probabilidad}%</div>
-            <div><strong>Mercado:</strong> ${(implicita * 100).toFixed(2)}%</div>
-            <div><strong>Edge:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)}%</div>
+            <div><strong>Probabilidad estimada:</strong> ${probabilidad}%</div>
+            <div><strong>Probabilidad implícita:</strong> ${(implicita * 100).toFixed(2)}%</div>
+            <div><strong>Edge:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)} pp</div>
           </div>
           <p class="recomendacion ${recomendacion === "NO HAY VALOR" ? "sin-valor" : "con-valor"}">
             ${recomendacion === "NO HAY VALOR" ? "⛔ NO APOSTAR" : "✅ APOSTAR"}
           </p>
         `;
+        analisisIndividualVigente = true;
       } catch (error) {
+        analisisIndividualVigente = false;
         resultado.className = "error";
         resultado.textContent = `Error: ${error.message}. Intenta de nuevo.`;
       } finally {

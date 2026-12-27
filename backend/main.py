@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, root_validator, validator
 
 if __package__:
     from .operation_errors import OperationalError, SnapshotIntegrityConflict, correlation_id
@@ -49,6 +49,10 @@ if __package__:
     from .tarjetas import analizar_tarjetas
     from .tiros import analizar_tiros
     from .valor import liquidar_picks_finalizados, seleccionar_picks_dia
+    from .validacion_entradas import (
+        CUOTA_MINIMA, MAX_PROMEDIO_POR_MERCADO, normalizar_nombre_equipo,
+        validar_equipos_distintos,
+    )
 else:
     from calibracion import metricas_calibracion
     from calidad_ligas import liga_elegible, resumir_cobertura_ligas
@@ -71,6 +75,10 @@ else:
     from tarjetas import analizar_tarjetas
     from tiros import analizar_tiros
     from valor import liquidar_picks_finalizados, seleccionar_picks_dia
+    from validacion_entradas import (
+        CUOTA_MINIMA, MAX_PROMEDIO_POR_MERCADO, normalizar_nombre_equipo,
+        validar_equipos_distintos,
+    )
 
 app = FastAPI()
 app.add_middleware(
@@ -1219,27 +1227,57 @@ def evaluar_modelo_automaticamente(
 
 
 class AnalisisCornersRequest(BaseModel):
-    promedio_local: float = Field(ge=0)
-    promedio_visitante: float = Field(ge=0)
-    cuota_over_9_5: float = Field(gt=1)
+    promedio_local: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["corners"], allow_inf_nan=False, strict=True)
+    promedio_visitante: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["corners"], allow_inf_nan=False, strict=True)
+    cuota_over_9_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
 
 
 class AnalisisGolesRequest(BaseModel):
-    promedio_local_goles: float = Field(ge=0)
-    promedio_visitante_goles: float = Field(ge=0)
-    cuota_over_2_5: float = Field(gt=1)
+    promedio_local_goles: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["goles"], allow_inf_nan=False, strict=True)
+    promedio_visitante_goles: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["goles"], allow_inf_nan=False, strict=True)
+    cuota_over_2_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
 
 
 class AnalisisTarjetasRequest(BaseModel):
-    promedio_local_tarjetas: float = Field(ge=0)
-    promedio_visitante_tarjetas: float = Field(ge=0)
-    cuota_over_4_5: float = Field(gt=1)
+    promedio_local_tarjetas: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tarjetas"], allow_inf_nan=False, strict=True)
+    promedio_visitante_tarjetas: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tarjetas"], allow_inf_nan=False, strict=True)
+    cuota_over_4_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
 
 
 class AnalisisTirosRequest(BaseModel):
-    promedio_local_tiros: float = Field(ge=0)
-    promedio_visitante_tiros: float = Field(ge=0)
-    cuota_over_8_5: float = Field(gt=1)
+    promedio_local_tiros: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tiros"], allow_inf_nan=False, strict=True)
+    promedio_visitante_tiros: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tiros"], allow_inf_nan=False, strict=True)
+    cuota_over_8_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
+
+
+class AnalisisPartidoCompletoRequest(BaseModel):
+    local: str
+    visitante: str
+    promedio_local: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["corners"], allow_inf_nan=False, strict=True)
+    promedio_visitante: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["corners"], allow_inf_nan=False, strict=True)
+    cuota_over_9_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
+    promedio_local_goles: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["goles"], allow_inf_nan=False, strict=True)
+    promedio_visitante_goles: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["goles"], allow_inf_nan=False, strict=True)
+    cuota_over_2_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
+    promedio_local_tarjetas: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tarjetas"], allow_inf_nan=False, strict=True)
+    promedio_visitante_tarjetas: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tarjetas"], allow_inf_nan=False, strict=True)
+    cuota_over_4_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
+    promedio_local_tiros: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tiros"], allow_inf_nan=False, strict=True)
+    promedio_visitante_tiros: float = Field(ge=0, le=MAX_PROMEDIO_POR_MERCADO["tiros"], allow_inf_nan=False, strict=True)
+    cuota_over_8_5: float = Field(ge=CUOTA_MINIMA, allow_inf_nan=False, strict=True)
+
+    @validator("local", pre=True)
+    def normalizar_local(cls, valor):
+        return normalizar_nombre_equipo(valor, "local")
+
+    @validator("visitante", pre=True)
+    def normalizar_visitante(cls, valor):
+        return normalizar_nombre_equipo(valor, "visitante")
+
+    @root_validator(skip_on_failure=True)
+    def validar_equipos(cls, valores):
+        validar_equipos_distintos(valores["local"], valores["visitante"])
+        return valores
 
 
 class CalcularKellyRequest(BaseModel):
@@ -1301,6 +1339,53 @@ def analizar_tiros_endpoint(request: AnalisisTirosRequest) -> Dict[str, Union[fl
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/analizar-partido-completo")
+def analizar_partido_completo_endpoint(
+    request: AnalisisPartidoCompletoRequest,
+) -> Dict[str, Union[str, list]]:
+    """Calcula los cuatro mercados en memoria con entradas ya validadas."""
+    try:
+        mercados = [
+            {
+                "mercado": "Córners",
+                "opcion": "Más de 9.5 córners",
+                **analizar_corners(
+                    request.promedio_local, request.promedio_visitante, request.cuota_over_9_5,
+                ),
+            },
+            {
+                "mercado": "Goles",
+                "opcion": "Más de 2.5 goles",
+                **analizar_goles(
+                    request.promedio_local_goles,
+                    request.promedio_visitante_goles,
+                    request.cuota_over_2_5,
+                ),
+            },
+            {
+                "mercado": "Tarjetas",
+                "opcion": "Más de 4.5 tarjetas",
+                **analizar_tarjetas(
+                    request.promedio_local_tarjetas,
+                    request.promedio_visitante_tarjetas,
+                    request.cuota_over_4_5,
+                ),
+            },
+            {
+                "mercado": "Tiros a Puerta",
+                "opcion": "Más de 8.5 tiros a puerta",
+                **analizar_tiros(
+                    request.promedio_local_tiros,
+                    request.promedio_visitante_tiros,
+                    request.cuota_over_8_5,
+                ),
+            },
+        ]
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"local": request.local, "visitante": request.visitante, "mercados": mercados}
 
 
 @app.post("/calcular-kelly")
