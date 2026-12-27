@@ -6,6 +6,11 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+if __package__:
+    from .preview_mode import is_vercel_preview
+else:
+    from preview_mode import is_vercel_preview
+
 
 ROOT = Path(__file__).resolve().parent
 BLOB_PATH = "edge-latam/historico_partidos.json"
@@ -36,8 +41,15 @@ class HistoryConfigurationError(HistoryStorageError):
     dependency = "configuration"
 
 
+class PreviewStorageAccessError(HistoryStorageError):
+    code = "PREVIEW_STORAGE_DISABLED"
+    dependency = "preview"
+
+
 def _load_root_env() -> None:
     """Load storage credentials from the local root .env without overriding exports."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede cargar credenciales de almacenamiento")
     env_path = ROOT.parent / ".env"
     try:
         lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -61,6 +73,8 @@ def _load_root_env() -> None:
 
 
 def _blob_configured() -> bool:
+    if is_vercel_preview():
+        return False
     _load_root_env()
     return bool(
         os.environ.get("BLOB_READ_WRITE_TOKEN")
@@ -73,6 +87,8 @@ def _serverless_without_blob() -> bool:
 
 
 def _blob_client():
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede inicializar clientes Blob")
     try:
         from vercel.blob import sync as blob
     except ImportError as error:
@@ -100,6 +116,8 @@ def _read_local(local_path: Optional[Path]) -> Tuple[Dict[str, object], Optional
 
 def read_history(local_path: Optional[Path] = None) -> Tuple[Dict[str, object], Optional[str]]:
     """Read history without bootstrapping or writing when a Blob is absent."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede leer almacenamiento de producción")
     if not _blob_configured():
         if _serverless_without_blob():
             raise HistoryConfigurationError("Vercel Blob no está configurado en runtime")
@@ -132,6 +150,8 @@ def write_history(
     creating: bool = False,
 ) -> None:
     """Persist the snapshot in Blob with conditional writes; local JSON is dev fallback."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede escribir almacenamiento")
     data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     if _blob_configured():
         with _LOCK:

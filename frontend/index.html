@@ -186,12 +186,14 @@
       .acceso-admin { padding: 8px 10px; font-size: .84rem; }
     }
   </style>
+  <!-- EDGE_PREVIEW_BOOTSTRAP -->
 </head>
 <body>
+  <!-- EDGE_PREVIEW_BANNER -->
   <main>
     <div class="barra-utilidades">
       <span class="marca-app">EDGE LATAM</span>
-      <a id="acceso_admin" class="acceso-admin" href="https://edge-latam.vercel.app/control-interno.html">Control interno</a>
+      <a id="acceso_admin" class="acceso-admin" href="/admin">Control interno</a>
     </div>
     <nav class="pestanas" aria-label="Tipo de análisis">
       <button class="pestana activa" type="button" data-vista="hoy" aria-selected="true">Lista de Hoy</button>
@@ -301,7 +303,12 @@
       ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
         ? `${window.location.protocol}//${window.location.hostname}:8000`
         : "";
-    const apiUrl = (ruta) => `${API_BASE_URL}${ruta}`;
+    const previewInfo = window.EDGE_PREVIEW_INFO || null;
+    const previewCase = new URLSearchParams(window.location.search).get("preview_case");
+    const conEscenarioPreview = (ruta) => previewCase
+      ? `${ruta}${ruta.includes("?") ? "&" : "?"}preview_case=${encodeURIComponent(previewCase)}`
+      : ruta;
+    const apiUrl = (ruta) => `${API_BASE_URL}${conEscenarioPreview(ruta)}`;
     const formulario = document.querySelector("#formulario");
     const boton = document.querySelector("#boton");
     const resultado = document.querySelector("#resultado");
@@ -316,7 +323,7 @@
     const enlaceAdmin = document.querySelector("#acceso_admin");
     enlaceAdmin.href = ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
       ? apiUrl("/admin")
-      : "https://edge-latam.vercel.app/control-interno.html";
+      : "/admin";
     const mercadosCompletos = [
       { nombre: "Córners", opcion: "Más de 9.5 córners", endpoint: "corners", tipo: "corners", campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"], resultado: "corners_total", linea: 9.5, unidad: "córners" },
       { nombre: "Goles", opcion: "Más de 2.5 goles", endpoint: "goles", tipo: "goles", campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"], resultado: "goles_total", linea: 2.5, unidad: "goles" },
@@ -552,11 +559,14 @@
       try {
         const respuesta = await fetch(apiUrl(`/api/partidos?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
-        if (!respuesta.ok) throw new Error(datos.detail || "No se pudo cargar la lista.");
+        if (!respuesta.ok) throw new Error(typeof datos.detail === "string" ? datos.detail : datos.detail?.detail || "No se pudo cargar la lista.");
         listaApuestasHoy.querySelector("#error-lista")?.remove();
         const todos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const hoy = hoyLocal();
-        const partidos = todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
+        const esPreview = Boolean(previewInfo || datos.preview);
+        const partidos = esPreview
+          ? todos
+          : todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
         const firma = JSON.stringify(partidos.map((partido) => ({
           id: clavePartidoUI(partido),
           liga: nombreLigaVisible(partido),
@@ -646,7 +656,7 @@
       try {
         const respuesta = await fetch(apiUrl(`/api/historico?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
-        if (!respuesta.ok) throw new Error("No se pudo cargar el histórico.");
+        if (!respuesta.ok) throw new Error(typeof datos.detail === "string" ? datos.detail : datos.detail?.detail || "No se pudo cargar el histórico.");
         const partidos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const resumen = datos.resumen || {};
         const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
@@ -684,6 +694,14 @@
           const titulo = document.createElement("h3");
           titulo.textContent = `${partido.local} vs ${partido.visitante} · ${partido.marcador_final || "Finalizado"} · ${nombreLigaVisible(partido)}`;
           tarjeta.appendChild(titulo);
+          if (partido.clasificacion_observacion) {
+            const clase = document.createElement("p");
+            clase.className = "nota-historico";
+            clase.textContent = partido.clasificacion_observacion === "legacy_historica"
+              ? "Registro legacy · separado de métricas prospectivas"
+              : "Registro prospectivo · evidencia temporal simulada";
+            tarjeta.appendChild(clase);
+          }
           (partido.picks_valor || []).forEach((pick) => {
             const linea = document.createElement("p");
             const simbolo = pick.resultado_pick === "GANADO" ? "✅" : pick.resultado_pick === "PERDIDO" ? "❌" : "—";

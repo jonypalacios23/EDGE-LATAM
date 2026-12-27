@@ -16,9 +16,11 @@ from urllib.request import Request, urlopen
 if __package__:
     from .api_quota import api_process, record_response_headers, reserve_api_request
     from .operation_errors import OperationalError
+    from .preview_mode import is_vercel_preview
 else:
     from api_quota import api_process, record_response_headers, reserve_api_request
     from operation_errors import OperationalError
+    from preview_mode import is_vercel_preview
 
 
 API_BASE = "https://v3.football.api-sports.io"
@@ -39,6 +41,14 @@ _FIXTURE_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
 _FIXTURE_LOCK = threading.RLock()
 _API_RESPONSE_CACHE: Dict[tuple, Tuple[float, Dict[str, object]]] = {}
 _API_RESPONSE_LOCK = threading.RLock()
+
+
+def _bloquear_api_preview() -> None:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_PROVIDER_DISABLED",
+            "API-Football está deshabilitada en Preview", status_code=503, retryable=False,
+        )
 
 
 def _response_cache_ttl(endpoint: str, params: Dict[str, object]) -> int:
@@ -85,6 +95,7 @@ def _load_api_key(env_path: Optional[Path] = None) -> Optional[str]:
 
 
 def _headers() -> Dict[str, str]:
+    _bloquear_api_preview()
     api_key = _load_api_key()
     if not api_key:
         raise OperationalError(
@@ -229,6 +240,7 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
 
 def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str, Dict[str, object]]:
     """Fetch pre-match odds at most once per fixture per documented three-hour interval."""
+    _bloquear_api_preview()
     try:
         fixture = int(fixture_id)
     except (TypeError, ValueError):
@@ -272,6 +284,7 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
 
 
 def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object]:
+    _bloquear_api_preview()
     url = "{}/{}?{}".format(API_BASE, path.lstrip("/"), urlencode(params))
     request_headers = _headers()
     reserve_api_request()
@@ -488,6 +501,7 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
 
 def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[Dict[str, object]]:
     """Fetch each requested fixture by team IDs and its calendar date."""
+    _bloquear_api_preview()
     results: List[Dict[str, object]] = []
     fixture_ids = set()
     requests_cache: Dict[tuple, List[object]] = {}
@@ -557,6 +571,7 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
 
 def obtener_resultado_por_fixture_id(fixture_id: object) -> Optional[Dict[str, object]]:
     """Refresh one fixture by its stable API ID, independent of date/team matching."""
+    _bloquear_api_preview()
     try:
         fixture_id_int = int(fixture_id)
     except (TypeError, ValueError):
@@ -603,6 +618,7 @@ def _get_json(endpoint, params=None):
     on every read. The API already accepts the requested timezone, so that
     doubled the daily fixture-list cost without being needed for the board.
     """
+    _bloquear_api_preview()
     parametros = params or {}
     ttl = _response_cache_ttl(endpoint, parametros)
     if ttl <= 0:

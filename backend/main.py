@@ -16,8 +16,16 @@ from pydantic import BaseModel, Field
 
 if __package__:
     from .operation_errors import OperationalError, SnapshotIntegrityConflict, correlation_id
+    from .preview_mode import (
+        is_vercel_preview, preview_error_response, preview_payload,
+        decorate_preview_html,
+    )
 else:
     from operation_errors import OperationalError, SnapshotIntegrityConflict, correlation_id
+    from preview_mode import (
+        is_vercel_preview, preview_error_response, preview_payload,
+        decorate_preview_html,
+    )
 
 if __package__:
     from .calibracion import metricas_calibracion
@@ -98,13 +106,27 @@ def _contenido_admin() -> str:
 @app.get("/admin.html", include_in_schema=False, response_class=HTMLResponse)
 @app.get("/api/control-interno", include_in_schema=False, response_class=HTMLResponse)
 def pagina_admin() -> HTMLResponse:
-    return HTMLResponse(_contenido_admin(), headers={"Cache-Control": "no-store"})
+    contenido = _contenido_admin()
+    if is_vercel_preview():
+        try:
+            contenido = decorate_preview_html(contenido)
+        except Exception:
+            return HTMLResponse("<!doctype html><h1>Preview dataset no disponible</h1>", status_code=503)
+    return HTMLResponse(contenido, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/admin/metricas")
 def obtener_metricas_admin(
     x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+    preview_case: Optional[str] = None,
 ) -> Dict[str, object]:
+    if is_vercel_preview():
+        if preview_case == "error":
+            raise HTTPException(status_code=503, detail=preview_error_response("admin_metricas"))
+        try:
+            return preview_payload("admin_metricas", preview_case)
+        except Exception:
+            raise HTTPException(status_code=503, detail="Dataset congelado de Preview no disponible")
     _load_root_env()
     token_configurado = os.environ.get("EDGE_ADMIN_TOKEN")
     if not token_configurado:
@@ -573,7 +595,23 @@ def liquidar_mercado(
 def obtener_partidos_hoy(
     local: Optional[str] = None,
     visitante: Optional[str] = None,
+    preview_case: Optional[str] = None,
 ) -> Dict[str, object]:
+    if is_vercel_preview():
+        if preview_case == "error":
+            raise HTTPException(status_code=503, detail=preview_error_response("partidos_hoy"))
+        try:
+            datos = preview_payload("partidos_hoy", preview_case)
+        except Exception:
+            raise HTTPException(status_code=503, detail="Dataset congelado de Preview no disponible")
+        if local and visitante:
+            datos["partidos"] = [
+                partido for partido in datos.get("partidos", [])
+                if str(partido.get("local", "")).casefold() == local.casefold()
+                and str(partido.get("visitante", "")).casefold() == visitante.casefold()
+            ]
+            datos["total_filtrado"] = len(datos["partidos"])
+        return datos
     ruta_partidos = Path(__file__).resolve().parent / "partidos_hoy.json"
     try:
         with ruta_partidos.open("r", encoding="utf-8") as archivo:
@@ -639,8 +677,15 @@ def obtener_partidos_hoy(
 
 
 @app.get("/api/partidos")
-def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
+def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional[str] = None) -> Dict[str, object]:
     """Serve today's match file enriched with value picks and final results."""
+    if is_vercel_preview():
+        if preview_case == "error":
+            raise HTTPException(status_code=503, detail=preview_error_response("partidos"))
+        try:
+            return preview_payload("partidos", preview_case)
+        except Exception:
+            raise HTTPException(status_code=503, detail="Dataset congelado de Preview no disponible")
     ruta_partidos = Path(__file__).resolve().parent / "partidos_hoy.json"
     try:
         with ruta_partidos.open("r", encoding="utf-8") as archivo:
@@ -949,7 +994,14 @@ def obtener_partidos_api(registrar_capturas: bool = True) -> Dict[str, object]:
 
 
 @app.get("/api/historico")
-def obtener_historico() -> Dict[str, object]:
+def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
+    if is_vercel_preview():
+        if preview_case == "error":
+            raise HTTPException(status_code=503, detail=preview_error_response("historico"))
+        try:
+            return preview_payload("historico", preview_case)
+        except Exception:
+            raise HTTPException(status_code=503, detail="Dataset congelado de Preview no disponible")
     ruta = _ruta_historico()
     try:
         payload, _ = read_history(ruta)
@@ -990,6 +1042,8 @@ def capturar_sugerencias_prepartido(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> Dict[str, object]:
     """Capture a first forecast and a final pre-match snapshot without browser traffic."""
+    if is_vercel_preview():
+        raise HTTPException(status_code=503, detail={"code": "PREVIEW_CRON_DISABLED", "detail": "Las automatizaciones están bloqueadas en Preview."})
     request_id = _validar_cron(authorization)
 
     ahora = datetime.now(ZoneInfo("UTC"))
@@ -1084,6 +1138,8 @@ def actualizar_partidos_automaticamente(
     Vercel Cron calls this endpoint on a schedule. The bearer token keeps the
     update route from being triggered by arbitrary public requests.
     """
+    if is_vercel_preview():
+        raise HTTPException(status_code=503, detail={"code": "PREVIEW_CRON_DISABLED", "detail": "Las automatizaciones están bloqueadas en Preview."})
     request_id = _validar_cron(authorization)
 
     try:
@@ -1124,6 +1180,8 @@ def evaluar_modelo_automaticamente(
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> Dict[str, object]:
     """Recompute forward-only market metrics after fixtures/results are refreshed."""
+    if is_vercel_preview():
+        raise HTTPException(status_code=503, detail={"code": "PREVIEW_CRON_DISABLED", "detail": "Las automatizaciones están bloqueadas en Preview."})
     request_id = _validar_cron(authorization)
     informe = None
     partidos = []

@@ -11,8 +11,10 @@ from typing import Dict, Iterator, Optional, Tuple
 
 if __package__:
     from .operation_errors import OperationalError
+    from .preview_mode import is_vercel_preview
 else:
     from operation_errors import OperationalError
+    from preview_mode import is_vercel_preview
 
 
 QUOTA_BLOB_PATH = "edge-latam/api_quota_state.json"
@@ -192,6 +194,11 @@ def _emit_alerts(state: Dict[str, object], now: datetime) -> list:
 
 
 def _blob_parts() -> Tuple[object, object]:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_STORAGE_DISABLED",
+            "La coordinación de cuota en Blob está deshabilitada en Preview", retryable=False,
+        )
     if __package__:
         from . import historico_storage as storage
     else:
@@ -207,6 +214,11 @@ def _blob_parts() -> Tuple[object, object]:
 
 
 def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Optional[str]]:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_STORAGE_DISABLED",
+            "La coordinación de cuota está deshabilitada en Preview", retryable=False,
+        )
     try:
         result = blob.get_blob(QUOTA_BLOB_PATH, access="private")
     except getattr(blob, "BlobNotFoundError", FileNotFoundError):
@@ -232,6 +244,11 @@ def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Option
 
 
 def _write_blob(blob: object, state: Dict[str, object], etag: Optional[str]) -> bool:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_STORAGE_DISABLED",
+            "La coordinación de cuota está deshabilitada en Preview", retryable=False,
+        )
     data = json.dumps(state, ensure_ascii=False, sort_keys=True).encode("utf-8")
     kwargs = {
         "access": "private",
@@ -259,6 +276,11 @@ def _write_blob(blob: object, state: Dict[str, object], etag: Optional[str]) -> 
 
 
 def _mutate(operation) -> object:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_STORAGE_DISABLED",
+            "La coordinación de cuota está deshabilitada en Preview", retryable=False,
+        )
     storage, blob = _blob_parts()
     now = _utc_now()
     if storage is None:
@@ -291,10 +313,7 @@ def _print_alerts(alerts: list) -> None:
 
 def reserve_api_request(process: Optional[str] = None) -> None:
     """Atomically reserve one provider request; production requires shared Blob state."""
-    if (
-        os.environ.get("VERCEL_ENV", "").casefold() == "preview"
-        and os.environ.get("API_AUTOMATIONS_PREVIEW_ENABLED", "").casefold() != "true"
-    ):
+    if is_vercel_preview():
         raise OperationalError(
             "api_quota", "API_QUOTA_PREVIEW_DISABLED",
             "Las consultas de API-Football están deshabilitadas en Vercel Preview",
@@ -335,6 +354,11 @@ def reserve_api_request(process: Optional[str] = None) -> None:
 
 def record_response_headers(headers: object, status_code: Optional[int] = None, process: Optional[str] = None) -> None:
     """Persist provider quota headers and apply a shared cooldown after HTTP 429."""
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_STORAGE_DISABLED",
+            "El registro de cuota está deshabilitado en Preview", retryable=False,
+        )
     parsed = _header_values(headers)
     process_name = process or _PROCESS.get()
 

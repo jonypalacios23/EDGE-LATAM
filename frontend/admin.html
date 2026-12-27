@@ -37,8 +37,10 @@
     .metrica strong { display: block; margin-top: 4px; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
     @media (max-width: 640px) { body { padding: 10px; } main { padding: 16px; border-radius: 12px; } .cabecera { align-items: flex-start; flex-direction: column; } .volver { width: 100%; box-sizing: border-box; } .mercado-card { padding: 13px; } }
   </style>
+  <!-- EDGE_PREVIEW_BOOTSTRAP -->
 </head>
 <body>
+  <!-- EDGE_PREVIEW_BANNER -->
   <main>
     <div class="cabecera">
       <h1>Control interno de evidencia</h1>
@@ -63,6 +65,8 @@
   <script>
     const apiBase = ["localhost", "127.0.0.1"].includes(location.hostname) && location.port === "5500"
       ? "http://localhost:8000" : "";
+    const previewInfo = window.EDGE_PREVIEW_INFO || null;
+    const previewCase = new URLSearchParams(location.search).get("preview_case");
     const estado = document.querySelector("#estado");
     const contenido = document.querySelector("#contenido");
     const filas = document.querySelector("#filas");
@@ -72,7 +76,11 @@
     const intervalo = (estimacion, ci) => estimacion == null ? "—" :
       `${pct(estimacion)} [${ci ? pct(ci[0]) + "–" + pct(ci[1]) : "sin IC"}]`;
     const tokenInput = document.querySelector("#token");
-    tokenInput.value = sessionStorage.getItem("edge_admin_token") || "";
+    tokenInput.value = previewInfo ? "" : (sessionStorage.getItem("edge_admin_token") || "");
+    if (previewInfo) {
+      document.querySelector(".controls").hidden = true;
+      estado.textContent = `Demostración congelada · ${previewInfo.version} · ${previewInfo.reference_date}`;
+    }
     if (["localhost", "127.0.0.1"].includes(location.hostname) && ["5500", "8000"].includes(location.port)) {
       document.querySelector("#volver").href = `${location.protocol}//${location.hostname}:5500/`;
     }
@@ -81,18 +89,19 @@
       estado.textContent = "Consultando…";
       contenido.hidden = true;
       try {
-        const token = tokenInput.value.trim();
-        if (!token) throw new Error("Ingresa el token de administración para esta sesión.");
-        const respuesta = await fetch(`${apiBase}/api/admin/metricas?v=${Date.now()}`, {
+        const token = previewInfo ? "" : tokenInput.value.trim();
+        if (!previewInfo && !token) throw new Error("Ingresa el token de administración para esta sesión.");
+        const escenario = previewCase ? `&preview_case=${encodeURIComponent(previewCase)}` : "";
+        const respuesta = await fetch(`${apiBase}/api/admin/metricas?v=${Date.now()}${escenario}`, {
           cache: "no-store",
-          headers: { "X-Admin-Token": token },
+          headers: previewInfo ? {} : { "X-Admin-Token": token },
         });
         const data = await respuesta.json();
         if (!respuesta.ok) {
           if (respuesta.status === 403) sessionStorage.removeItem("edge_admin_token");
-          throw new Error(data.detail || "No se pudo consultar el panel.");
+          throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.detail || "No se pudo consultar el panel.");
         }
-        sessionStorage.setItem("edge_admin_token", token);
+        if (!data.preview) sessionStorage.setItem("edge_admin_token", token);
         filas.replaceChildren();
         const gruposLiga = new Map();
         for (const item of data.mercados || []) {
@@ -177,7 +186,9 @@
           `${data.ligas_configuradas || 0} ligas habilitadas · Partidos archivados: ${data.datos_historicos} · Última evaluación automática: ${data.evaluacion_automatica?.evaluado_en ? new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO") : "pendiente del primer ciclo"} · Almacenamiento: ${data.persistencia === "vercel_blob" ? "persistente (Vercel Blob)" : "archivo local; no persiste entre instancias de Vercel"}. ${data.politica.nota}`;
         contenido.hidden = false;
         estado.className = "ok";
-        estado.textContent = `Indicadores cargados · ${new Date(data.generado_en).toLocaleString("es-CO")}`;
+        estado.textContent = data.preview
+          ? `Preview · datos congelados ${data.preview.version} · referencia ${data.preview.reference_date}`
+          : `Indicadores cargados · ${new Date(data.generado_en).toLocaleString("es-CO")}`;
       } catch (error) {
         estado.className = "error";
         estado.textContent = error.message;
@@ -185,7 +196,7 @@
     }
     document.querySelector("#cargar").addEventListener("click", cargarIndicadores);
     tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") cargarIndicadores(); });
-    if (tokenInput.value) cargarIndicadores();
+    if (previewInfo || tokenInput.value) cargarIndicadores();
   </script>
 </body>
 </html>
