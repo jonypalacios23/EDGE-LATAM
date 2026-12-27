@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from valor import (
     calcular_picks_valor_partido,
@@ -49,7 +49,7 @@ def test_reference_odds_never_claim_value():
     assert all(not pick["cuota_estimada"] for pick in picks)
 
 
-def test_paired_real_odds_enable_fair_comparison():
+def test_paired_real_odds_without_full_market_identity_are_not_economic_evidence():
     partido = partido_con_valor()
     partido["odds"] = {
         "goles_over_2_5": {
@@ -58,10 +58,37 @@ def test_paired_real_odds_enable_fair_comparison():
     }
     picks = calcular_picks_valor_partido(partido)
     goles = next(pick for pick in picks if pick["tipo"] == "goles_over_2_5")
-    assert not goles["comparacion_estimada"]
-    assert goles["probabilidad_implicita"] == partido["odds"]["goles_over_2_5"]["probabilidad_sin_margen"]
+    assert goles["comparacion_estimada"]
+    assert goles["comparacion_economica"] == "NO_EVALUABLE"
+    assert goles["probabilidad_mercado_sin_margen"] is None
+    assert goles["valor_esperado_teorico"] is None
+    assert goles["stake_pct"] == 0
     assert goles["cuota_fuente"] == "Casa de prueba"
-    assert all(pick["comparacion_estimada"] for pick in picks if pick is not goles)
+    assert all(pick["comparacion_economica"] == "NO_EVALUABLE" for pick in picks)
+
+
+def test_exact_market_identity_separates_edge_break_even_and_expected_value():
+    partido = partido_con_valor()
+    partido["fixture_id"] = 12345
+    partido["fecha"] = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    over, under = 2.20, 1.65
+    partido["odds"] = {
+        "goles_over_2_5": {
+            "over": over, "under": under,
+            "probabilidad_sin_margen": (1 / over) / (1 / over + 1 / under),
+            "source": "Casa sintética", "bookmaker_id": 9,
+            "mercado_id": "goles_over_2_5", "linea": 2.5,
+            "periodo": "reglamentario_90m",
+            "reglas_liquidacion_verificadas": True,
+            "capturada_en": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        }
+    }
+    goles = next(pick for pick in calcular_picks_valor_partido(partido) if pick["tipo"] == "goles_over_2_5")
+    assert goles["comparacion_economica"] == "EVALUABLE"
+    assert goles["probabilidad_equilibrio_cuota"] == 1 / over
+    assert abs(goles["edge_mercado_sin_margen"] - (goles["probabilidad_real"] - partido["odds"]["goles_over_2_5"]["probabilidad_sin_margen"])) < 1e-12
+    assert abs(goles["valor_esperado_teorico"] - (goles["probabilidad_real"] * over - 1)) < 1e-12
+    assert goles["stake_pct"] == 0
 
 
 def test_estimated_odds_are_marked():
@@ -94,25 +121,28 @@ def test_finalized_pick_settlement_uses_market_data():
             {"tipo": "doble_oportunidad_1x", "linea": None},
         ],
     })
+    disponibilidad = datetime.now(timezone.utc).isoformat()
     liquidar_picks_finalizados(partido, {
         "estado": "finalizado",
         "fuente": "API-Football",
         "marcador_local": 2,
         "marcador_visitante": 0,
         "corners_total": 11,
+        "consultado_en": disponibilidad,
     })
     assert [pick["resultado_pick"] for pick in partido["picks_valor"]] == ["PERDIDO", "GANADO", "GANADO"]
+    assert all(pick["resultado_disponible_en"] == disponibilidad for pick in partido["picks_valor"])
 
 
 def test_historico_completo_parcial_y_equipos_nuevos():
     completo = calcular_picks_valor_partido(partido_con_valor())
-    assert all(pick["confianza"] == "Alta" and pick["badge_datos"] == "Datos: 10 años completos" for pick in completo)
+    assert all(pick["nivel_disponibilidad_datos"] == "Alta" and pick["confianza"] == "NO_ESTIMADA" and pick["badge_datos"] == "Datos: 10 años completos" for pick in completo)
 
     parcial = partido_con_valor()
     for equipo in ("analisis_10anos_local", "analisis_10anos_vis"):
         parcial[equipo]["total_partidos_10anos"] = 45
     picks_parciales = calcular_picks_valor_partido(parcial)
-    assert all(pick["confianza"] == "Media" for pick in picks_parciales)
+    assert all(pick["nivel_disponibilidad_datos"] == "Media" and pick["confianza"] == "NO_ESTIMADA" for pick in picks_parciales)
     assert all("45 partidos" in pick["badge_datos"] for pick in picks_parciales)
 
     nuevo = {
@@ -122,7 +152,7 @@ def test_historico_completo_parcial_y_equipos_nuevos():
     }
     picks_nuevo = calcular_picks_valor_partido(nuevo)
     assert len(picks_nuevo) == 5
-    assert all(pick["confianza"] == "Baja" for pick in picks_nuevo)
+    assert all(pick["nivel_disponibilidad_datos"] == "Baja" and pick["confianza"] == "NO_ESTIMADA" for pick in picks_nuevo)
     assert all("promedio liga Primera B" in pick["badge_datos"] for pick in picks_nuevo)
     assert all(pick["probabilidad_real"] is not None and pick["edge"] is not None for pick in picks_nuevo)
     assert all(pick["stake_pct"] <= 1 for pick in picks_nuevo)
@@ -130,7 +160,7 @@ def test_historico_completo_parcial_y_equipos_nuevos():
     dos_nuevos = {"local": "Nuevo A", "visitante": "Nuevo B", "league_id": 240, "liga": "Primera B"}
     picks_dos_nuevos = calcular_picks_valor_partido(dos_nuevos)
     assert len(picks_dos_nuevos) == 5
-    assert all(pick["confianza"] == "Baja" and "Primera B" in pick["badge_datos"] for pick in picks_dos_nuevos)
+    assert all(pick["nivel_disponibilidad_datos"] == "Baja" and pick["confianza"] == "NO_ESTIMADA" and "Primera B" in pick["badge_datos"] for pick in picks_dos_nuevos)
     assert all(pick["probabilidad_real"] is not None and pick["edge"] is not None for pick in picks_dos_nuevos)
 
 
@@ -149,7 +179,7 @@ def test_missing_official_stats_remain_pending():
 
 def test_partial_team_count_shrinks_toward_league():
     historia = [{
-        "fecha": "2026-11-01", "fecha_local": "2026-11-01", "liga": "Primera A", "es_finalizado": True,
+        "fecha": "2026-11-01", "fecha_local": "2026-11-01", "liga": "Primera A", "pais": "Colombia", "es_finalizado": True,
         "local": "Local", "visitante": "Otro", "local_id": 10, "visitante_id": 20,
         "picks_valor": [{
             "tipo": "corners_over_8_5", "resultado_pick": "GANADO", "total_real": 14,
@@ -157,7 +187,7 @@ def test_partial_team_count_shrinks_toward_league():
         }],
     }]
     media, muestras, motivo = media_cuenta_jerarquica_equipos(
-        9.2, historia, "corners_over_8_5", 10, "Local", 30, "Nuevo", date(2026, 11, 11), "Primera A",
+        9.2, historia, "corners_over_8_5", 10, "Local", 30, "Nuevo", date(2026, 11, 11), "Primera A", None, "Colombia",
     )
     assert muestras == 1 and 9.2 < media < 14, (media, muestras)
     assert "histórico de un equipo" in motivo
@@ -169,6 +199,7 @@ def test_modelo_separa_historico_por_liga_id():
         historia.append({
             "fecha": "2026-11-01", "fecha_local": "2026-11-01", "liga": "Liga Colombia",
             "league_id": liga_id, "es_finalizado": True,
+            "pais": "Colombia",
             "local": "Local", "visitante": "Otro", "local_id": 10, "visitante_id": 20,
             "picks_valor": [{
                 "tipo": "corners_over_8_5", "resultado_pick": "GANADO", "total_real": total,
@@ -192,13 +223,15 @@ def test_calibracion_usa_solo_liquidaciones_oficiales():
             {"tipo": "corners_over_8_5", "resultado_pick": "GANADO", "probabilidad_real": .7},
         ],
     }]
-    assert metricas_calibracion(historia)["corners_over_8_5"] == 1
+    # Official settlement alone is insufficient without a verifiable pre-match snapshot.
+    assert metricas_calibracion(historia, datetime.now(timezone.utc))["corners_over_8_5"] == 0
 
 
 if __name__ == "__main__":
     pruebas = [
         test_reference_odds_never_claim_value,
-        test_paired_real_odds_enable_fair_comparison,
+        test_paired_real_odds_without_full_market_identity_are_not_economic_evidence,
+        test_exact_market_identity_separates_edge_break_even_and_expected_value,
         test_estimated_odds_are_marked,
         test_every_market_is_returned_for_every_match,
         test_finalized_pick_settlement_uses_market_data,
@@ -211,3 +244,4 @@ if __name__ == "__main__":
     for prueba in pruebas:
         prueba()
         print("✅ PASÓ - {}".format(prueba.__name__))
+    print("Valor EDGE: {}/{} pruebas pasaron".format(len(pruebas), len(pruebas)))

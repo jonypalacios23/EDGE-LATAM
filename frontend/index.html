@@ -495,17 +495,26 @@
       const tarjeta = document.createElement("article");
       tarjeta.className = `mercado-prediccion ${pick.tiene_valor ? "mercado-con-valor" : "mercado-sin-valor"}`;
       const titulo = document.createElement("h3");
-      titulo.textContent = pick.tiene_valor ? `✅ Apuesta sugerida · ${pick.mercado}` : `⛔ No apostar · ${pick.mercado}`;
+      const noEvaluable = pick.comparacion_economica === "NO_EVALUABLE";
+      titulo.textContent = noEvaluable
+        ? `⚪ Comparación económica no evaluable · ${pick.mercado}`
+        : (pick.tiene_valor ? `✅ Señal favorable · ${pick.mercado}` : `⛔ Señal no favorable · ${pick.mercado}`);
       tarjeta.appendChild(titulo);
       const porcentaje = (valor) => valor == null ? "—" : `${Number(valor).toFixed(1)}%`;
       const edge = Number(pick.edge_pct || 0);
       const detalle = document.createElement("p");
-      detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Mercado: ${porcentaje(pick.probabilidad_implicita_pct)} · Edge: ${edge > 0 ? "+" : ""}${edge.toFixed(1)}%`;
+      if (noEvaluable) {
+        detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Edge V1 provisional: ${edge > 0 ? "+" : ""}${edge.toFixed(1)}%`;
+      } else {
+        const edgeMercado = Number(pick.edge_mercado_sin_margen_pp || 0);
+        const ev = pick.valor_esperado_teorico == null ? "—" : `${Number(pick.valor_esperado_teorico).toFixed(3)} por unidad`;
+        detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Mercado sin margen: ${porcentaje(pick.probabilidad_mercado_sin_margen)} · Edge: ${edgeMercado > 0 ? "+" : ""}${edgeMercado.toFixed(1)} pp · Equilibrio cuota: ${porcentaje(pick.probabilidad_equilibrio_cuota == null ? null : pick.probabilidad_equilibrio_cuota * 100)} · EV teórico: ${ev}`;
+      }
       tarjeta.appendChild(detalle);
-      if (pick.comparacion_estimada) {
+      if (noEvaluable || pick.comparacion_estimada) {
         const notaCuota = document.createElement("p");
         notaCuota.className = "comparacion-estimada";
-        notaCuota.textContent = "Comparación estimada: faltan cuotas reales de ambos lados; el Edge no confirma valor.";
+        notaCuota.textContent = `Comparación económica NO EVALUABLE: ${pick.motivo_no_evaluable || "faltan datos verificables del mercado y su liquidación"}. El Edge V1 provisional no demuestra valor económico.`;
         tarjeta.appendChild(notaCuota);
       }
 

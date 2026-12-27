@@ -101,6 +101,9 @@ def probar_odds_reales_sin_vig_por_mercado():
     goles = parsed["goles_over_2_5"]
     assert goles["over"] == 2.10 and goles["under"] == 1.75
     assert abs(goles["probabilidad_sin_margen"] - ((1 / 2.10) / (1 / 2.10 + 1 / 1.75))) < 1e-9
+    assert goles["periodo"] is None
+    assert goles["reglas_liquidacion_verificadas"] is False
+    assert goles["api_market_name"] == "Goals Over/Under"
     assert parsed["doble_oportunidad_1x"]["over"] == 1.25
     assert 0 < parsed["doble_oportunidad_1x"]["probabilidad_sin_margen"] < 1
 
@@ -133,7 +136,9 @@ def probar_endpoint_conecta_odds_y_marca_estimacion():
     picks = respuesta["partidos"][0]["picks_valor"]
     goles = next(pick for pick in picks if pick["tipo"] == "goles_over_2_5")
     corners = next(pick for pick in picks if pick["tipo"] == "corners_over_8_5")
-    assert not goles["comparacion_estimada"] and goles["cuota_fuente"] == "Book"
+    assert goles["comparacion_estimada"] and goles["cuota_fuente"] == "Book"
+    assert goles["comparacion_economica"] == "NO_EVALUABLE"
+    assert goles["valor_esperado_teorico"] is None and goles["stake_pct"] == 0
     assert corners["comparacion_estimada"] and not corners["tiene_valor"]
 
 
@@ -165,7 +170,8 @@ def probar_reutiliza_odds_guardadas_entre_instancias():
         respuesta = obtener_partidos_api()
     consultar_cuotas.assert_not_called()
     goles = next(pick for pick in respuesta["partidos"][0]["picks_valor"] if pick["tipo"] == "goles_over_2_5")
-    assert not goles["comparacion_estimada"]
+    assert goles["comparacion_estimada"]
+    assert goles["comparacion_economica"] == "NO_EVALUABLE"
 
 
 def probar_consulta_por_team_id_y_fecha_corta():

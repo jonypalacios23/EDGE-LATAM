@@ -156,8 +156,9 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
         bookmakers = fila.get("bookmakers", []) if isinstance(fila, dict) else []
         for bookmaker in bookmakers if isinstance(bookmakers, list) else []:
             nombre_casa = str(bookmaker.get("name", "")) if isinstance(bookmaker, dict) else ""
+            id_casa = bookmaker.get("id") if isinstance(bookmaker, dict) else None
             bets = bookmaker.get("bets", []) if isinstance(bookmaker, dict) else []
-            encontrados: Dict[str, Dict[str, float]] = {}
+            encontrados: Dict[str, Dict[str, object]] = {}
             ganador_1x2: Dict[str, float] = {}
             cuota_1x = None
             for bet in bets if isinstance(bets, list) else []:
@@ -205,7 +206,11 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                         continue
                     if odd <= 1:
                         continue
-                    encontrados.setdefault(tipo, {})[lado] = odd
+                    encontrados.setdefault(tipo, {}).update({
+                        lado: odd,
+                        "api_market_id": bet.get("id"),
+                        "api_market_name": str(bet.get("name") or ""),
+                    })
             for tipo, lados in encontrados.items():
                 if "over" not in lados or "under" not in lados:
                     continue
@@ -216,7 +221,14 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                     "under": under,
                     "probabilidad_sin_margen": p_over / (p_over + p_under),
                     "source": nombre_casa or "API-Football odds",
+                    "bookmaker_id": id_casa,
+                    "bookmaker_name": nombre_casa or None,
+                    "mercado_id": tipo,
+                    "api_market_id": lados.get("api_market_id"),
+                    "api_market_name": lados.get("api_market_name"),
                     "linea": _ODDS_LINEAS[tipo],
+                    "periodo": None,
+                    "reglas_liquidacion_verificadas": False,
                     "capturada_en": datetime.now(timezone.utc).isoformat(),
                 }
                 actual = por_mercado.get(tipo)
@@ -230,6 +242,14 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                     "over": cuota_1x,
                     "probabilidad_sin_margen": (probabilidades["home"] + probabilidades["draw"]) / suma,
                     "source": nombre_casa or "API-Football odds",
+                    "bookmaker_id": id_casa,
+                    "bookmaker_name": nombre_casa or None,
+                    "mercado_id": "doble_oportunidad_1x",
+                    "api_market_id": None,
+                    "api_market_name": "Double Chance",
+                    "linea": None,
+                    "periodo": None,
+                    "reglas_liquidacion_verificadas": False,
                     "capturada_en": datetime.now(timezone.utc).isoformat(),
                 }
                 actual_1x = por_mercado.get("doble_oportunidad_1x")

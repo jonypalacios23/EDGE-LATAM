@@ -13,7 +13,8 @@ from evaluacion import crear_snapshot, resumir_evidencia
 
 def _partido_fixture(resultado, resultado_estimado=False, recomendacion=True):
     ahora = datetime.now(timezone.utc)
-    kickoff = (ahora - timedelta(hours=3)).isoformat()
+    inicio = ahora - timedelta(hours=3)
+    kickoff = inicio.isoformat()
     pick = {
         "tipo": "corners_over_8_5",
         "linea": 8.5,
@@ -25,6 +26,8 @@ def _partido_fixture(resultado, resultado_estimado=False, recomendacion=True):
         "cuota": 1.92,
         "cuota_estimada": False,
         "comparacion_estimada": False,
+        "comparacion_economica": "EVALUABLE",
+        "identidad_mercado_verificada": True,
         "tiene_valor": recomendacion,
         "modelo_version": "test-v1",
         "resultado_pick": resultado,
@@ -42,6 +45,10 @@ def _partido_fixture(resultado, resultado_estimado=False, recomendacion=True):
                 "over": 1.92, "under": 1.80,
                 "probabilidad_sin_margen": 0.52,
                 "source": "provider",
+                "bookmaker_id": 10, "bookmaker_name": "Casa de prueba",
+                "mercado_id": "corners_over_8_5", "linea": 8.5,
+                "periodo": "reglamentario_90m", "reglas_liquidacion_verificadas": True,
+                "capturada_en": (inicio - timedelta(hours=1)).isoformat(),
             },
         },
         "picks_valor": [pick],
@@ -57,8 +64,23 @@ def test_snapshot_identifica_precios_pareados_y_estado_prepartido():
     mercado = snapshot["mercados"][0]
     assert mercado["cuotas_reales_pareadas"] is True
     assert mercado["cuota_ofrecida"] == 1.92
-    assert mercado["probabilidad_mercado_sin_margen"] == 0.52
+    p_over = 1 / 1.92
+    p_under = 1 / 1.80
+    assert abs(mercado["probabilidad_mercado_sin_margen"] - p_over / (p_over + p_under)) < 1e-12
     assert snapshot["modelo_version"] == "test-v1"
+    assert snapshot["integridad_version"] == "edge-latam-integridad-b1.1"
+    assert snapshot["fixture_id"] == partido["fixture_id"]
+
+
+def test_snapshot_probabilistico_se_conserva_sin_cuota_real():
+    partido = _partido_fixture("PENDIENTE")
+    partido["fecha"] = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    partido.pop("odds", None)
+    snapshot = crear_snapshot(partido)
+    mercado = snapshot["mercados"][0]
+    assert mercado["probabilidad_base"] == .62
+    assert mercado["cuotas_reales_pareadas"] is False
+    assert mercado["comparacion_economica"] == "NO_EVALUABLE"
 
 
 def test_metricas_decision_excluyen_estimados_y_son_por_mercado():
@@ -79,6 +101,10 @@ def test_metricas_decision_excluyen_estimados_y_son_por_mercado():
     assert mercado["partidos_finalizados_oficiales"] == 2
     assert mercado["resultados_estimados_ignorados"] == 1
     assert mercado["n_picks_con_cuotas_reales"] == 2
+    assert mercado["log_loss_probabilidad_archivada"] is not None
+    assert mercado["log_loss_modelo"] is not None
+    assert mercado["intervalo_diferencia_brier_99_bloques_temporales"] is None
+    assert "Insuficiente" in mercado["metodo_intervalo_brier"]
     assert mercado["matriz"] == {
         "verdaderos_positivos": 1, "falsos_positivos": 0,
         "verdaderos_negativos": 1, "falsos_negativos": 0,
@@ -208,6 +234,7 @@ def test_resumen_historico_identifica_global_legacy_prospectivo_pendiente_y_sin_
 if __name__ == "__main__":
     pruebas = [
         test_snapshot_identifica_precios_pareados_y_estado_prepartido,
+        test_snapshot_probabilistico_se_conserva_sin_cuota_real,
         test_metricas_decision_excluyen_estimados_y_son_por_mercado,
         test_admin_endpoint_requires_configured_secret_and_valid_header,
         test_historico_guarda_snapshot_sin_escribirlo_de_nuevo_si_no_cambia,

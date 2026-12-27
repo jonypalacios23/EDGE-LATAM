@@ -45,6 +45,7 @@ def observaciones_cuenta(
     fecha_referencia: Optional[date] = None,
     liga: Optional[str] = None,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> List[Tuple[float, float]]:
     """Official prior match totals only; estimated settlements never train models."""
     if not isinstance(historial, list):
@@ -56,7 +57,7 @@ def observaciones_cuenta(
         fecha = _fecha(partido)
         if fecha_referencia and (fecha is None or fecha >= fecha_referencia):
             continue
-        if not _misma_liga(partido, liga, league_id):
+        if not _misma_liga(partido, liga, league_id, pais):
             continue
         picks = partido.get("picks_valor", [])
         if not isinstance(picks, list):
@@ -82,9 +83,10 @@ def media_jerarquica(
     fecha_referencia: Optional[date] = None,
     liga: Optional[str] = None,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> Tuple[float, int]:
     """Shrink the observed competition mean toward its league prior."""
-    observaciones = observaciones_cuenta(historial, tipo, fecha_referencia, liga, league_id)
+    observaciones = observaciones_cuenta(historial, tipo, fecha_referencia, liga, league_id, pais)
     suma_pesos = sum(peso for _, peso in observaciones)
     suma_totales = sum(total * peso for total, peso in observaciones)
     estimacion = (suma_totales + FUERZA_PRIOR_LIGA * media_liga) / (suma_pesos + FUERZA_PRIOR_LIGA)
@@ -96,11 +98,35 @@ def _nombre_clave(texto: object) -> str:
     return " ".join("".join(c for c in normalizado if not unicodedata.combining(c)).split())
 
 
-def _misma_liga(partido: Dict[str, object], liga: Optional[str], league_id: object = None) -> bool:
-    if league_id is not None and partido.get("league_id") is not None:
-        return str(partido.get("league_id")) == str(league_id)
-    liga_buscada = _nombre_clave(liga)
-    return not liga_buscada or _nombre_clave(partido.get("liga")) == liga_buscada
+def _misma_liga(
+    partido: Dict[str, object], liga: Optional[str], league_id: object = None, pais: Optional[str] = None
+) -> bool:
+    id_objetivo = str(league_id or "").strip()
+    id_historico = str(partido.get("league_id") or "").strip()
+    if id_objetivo and id_historico:
+        return id_objetivo == id_historico
+    pais_objetivo = _nombre_clave(pais)
+    pais_historico = _nombre_clave(partido.get("pais"))
+    liga_objetivo = _nombre_clave(liga)
+    liga_historica = _nombre_clave(partido.get("liga"))
+    # If either official ID is missing, require both country and competition.
+    return bool(
+        pais_objetivo
+        and pais_historico
+        and pais_objetivo == pais_historico
+        and liga_objetivo
+        and liga_historica == liga_objetivo
+    )
+
+
+def _coincide_equipo(partido: Dict[str, object], team_id: object, nombre: object, lado: str) -> bool:
+    id_objetivo = str(team_id or "").strip()
+    id_historico = str(partido.get(lado + "_id") or "").strip()
+    if id_objetivo and id_historico:
+        return id_objetivo == id_historico
+    nombre_objetivo = _nombre_clave(nombre)
+    nombre_historico = _nombre_clave(partido.get(lado))
+    return bool(nombre_objetivo and nombre_historico and nombre_objetivo == nombre_historico)
 
 
 def observaciones_cuenta_equipo(
@@ -111,12 +137,11 @@ def observaciones_cuenta_equipo(
     fecha_referencia: Optional[date] = None,
     liga: Optional[str] = None,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> List[Tuple[float, float]]:
     """Official final totals for games involving one club, before the target date."""
     if not isinstance(historial, list):
         return []
-    id_buscado = str(team_id or "")
-    nombre_buscado = _nombre_clave(nombre)
     muestra: List[Tuple[float, float]] = []
     for partido in historial:
         if not isinstance(partido, dict) or not partido.get("es_finalizado"):
@@ -124,15 +149,13 @@ def observaciones_cuenta_equipo(
         fecha = _fecha(partido)
         if fecha_referencia and (fecha is None or fecha >= fecha_referencia):
             continue
-        if not _misma_liga(partido, liga, league_id):
+        if not _misma_liga(partido, liga, league_id, pais):
             continue
-        coincide_id = id_buscado and id_buscado in {
-            str(partido.get("local_id") or ""), str(partido.get("visitante_id") or "")
-        }
-        coincide_nombre = nombre_buscado and nombre_buscado in {
-            _nombre_clave(partido.get("local")), _nombre_clave(partido.get("visitante"))
-        }
-        if not coincide_id and not coincide_nombre:
+        coincide_id = (
+            _coincide_equipo(partido, team_id, nombre, "local")
+            or _coincide_equipo(partido, team_id, nombre, "visitante")
+        )
+        if not coincide_id:
             continue
         picks = partido.get("picks_valor", [])
         total = None
@@ -175,11 +198,12 @@ def media_cuenta_jerarquica_equipos(
     fecha_referencia: Optional[date] = None,
     liga: Optional[str] = None,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> Tuple[float, int, str]:
     """Pool each club's official count mean toward the league, then combine the clubs."""
     perfiles = [
-        observaciones_cuenta_equipo(historial, tipo, local_id, local, fecha_referencia, liga, league_id),
-        observaciones_cuenta_equipo(historial, tipo, visitante_id, visitante, fecha_referencia, liga, league_id),
+        observaciones_cuenta_equipo(historial, tipo, local_id, local, fecha_referencia, liga, league_id, pais),
+        observaciones_cuenta_equipo(historial, tipo, visitante_id, visitante, fecha_referencia, liga, league_id, pais),
     ]
     estimaciones = []
     for muestra in perfiles:
@@ -198,13 +222,17 @@ def media_cuenta_jerarquica_equipos(
 
 def _marcador_oficial(partido: Dict[str, object]) -> Optional[Tuple[int, int]]:
     resultado = partido.get("resultado_real")
-    if isinstance(resultado, dict) and resultado.get("fuente") == "API-Football":
+    fuentes_oficiales = {"API-Football", "API Football"}
+    if isinstance(resultado, dict) and resultado.get("fuente") in fuentes_oficiales:
         local, visitante = resultado.get("marcador_local"), resultado.get("marcador_visitante")
         try:
             return int(local), int(visitante)
         except (TypeError, ValueError):
-            pass
-    if partido.get("resultado_fuente") != "API-Football":
+            marcador_estructurado = resultado.get("marcador_final")
+            coincidencia = re.match(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$", str(marcador_estructurado or ""))
+            if coincidencia:
+                return int(coincidencia.group(1)), int(coincidencia.group(2))
+    if partido.get("resultado_fuente") not in fuentes_oficiales:
         return None
     marcador = str(partido.get("marcador_final") or "")
     coincidencia = re.match(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$", marcador)
@@ -212,7 +240,8 @@ def _marcador_oficial(partido: Dict[str, object]) -> Optional[Tuple[int, int]]:
 
 
 def _marcadores_previos(
-    historial: object, fecha_referencia: Optional[date], liga: Optional[str], league_id: object = None
+    historial: object, fecha_referencia: Optional[date], liga: Optional[str], league_id: object = None,
+    pais: Optional[str] = None,
 ) -> List[Tuple[int, int]]:
     if not isinstance(historial, list):
         return []
@@ -223,7 +252,7 @@ def _marcadores_previos(
         fecha = _fecha(partido)
         if fecha_referencia and (fecha is None or fecha >= fecha_referencia):
             continue
-        if not _misma_liga(partido, liga, league_id):
+        if not _misma_liga(partido, liga, league_id, pais):
             continue
         marcador = _marcador_oficial(partido)
         if marcador is not None:
@@ -281,8 +310,9 @@ def parametro_dependencia_goles(
     media_local_liga: float,
     media_visitante_liga: float,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> Tuple[Optional[float], int]:
-    marcadores = _marcadores_previos(historial, fecha_referencia, liga, league_id)
+    marcadores = _marcadores_previos(historial, fecha_referencia, liga, league_id, pais)
     return estimar_rho_dixon_coles(marcadores, media_local_liga, media_visitante_liga), len(marcadores)
 
 
@@ -317,6 +347,7 @@ def _muestra_goles_equipo(
     fecha_referencia: Optional[date],
     liga: Optional[str],
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> Tuple[List[float], List[float]]:
     anotados: List[float] = []
     recibidos: List[float] = []
@@ -330,7 +361,7 @@ def _muestra_goles_equipo(
         fecha = _fecha(partido)
         if fecha_referencia and (fecha is None or fecha >= fecha_referencia):
             continue
-        if not _misma_liga(partido, liga, league_id):
+        if not _misma_liga(partido, liga, league_id, pais):
             continue
         marcador = _marcador_oficial(partido)
         if marcador is None:
@@ -339,8 +370,8 @@ def _muestra_goles_equipo(
         visitante_id = str(partido.get("visitante_id") or "")
         local_nombre = _nombre_clave(partido.get("local"))
         visitante_nombre = _nombre_clave(partido.get("visitante"))
-        coincide_local = (id_buscado and id_buscado == local_id) or (nombre_buscado and nombre_buscado == local_nombre)
-        coincide_visitante = (id_buscado and id_buscado == visitante_id) or (nombre_buscado and nombre_buscado == visitante_nombre)
+        coincide_local = _coincide_equipo(partido, team_id, nombre, "local")
+        coincide_visitante = _coincide_equipo(partido, team_id, nombre, "visitante")
         if lado == "local" and coincide_local:
             anotados.append(float(marcador[0]))
             recibidos.append(float(marcador[1]))
@@ -365,10 +396,10 @@ def fuerzas_goles(
 ) -> Tuple[float, float, str, int]:
     """Estimate expected goals from home/away attack and defensive rates with league priors."""
     anotados_local, defensa_local_muestra = _muestra_goles_equipo(
-        historial, partido.get("local_id"), partido.get("local"), "local", fecha_referencia, partido.get("liga"), partido.get("league_id"),
+        historial, partido.get("local_id"), partido.get("local"), "local", fecha_referencia, partido.get("liga"), partido.get("league_id"), partido.get("pais"),
     )
     anotados_visitante, defensa_visitante_muestra = _muestra_goles_equipo(
-        historial, partido.get("visitante_id"), partido.get("visitante"), "visitante", fecha_referencia, partido.get("liga"), partido.get("league_id"),
+        historial, partido.get("visitante_id"), partido.get("visitante"), "visitante", fecha_referencia, partido.get("liga"), partido.get("league_id"), partido.get("pais"),
     )
     n_local = max(0, int(float(perfil_local.get("total_partidos_10anos", 0) or 0) / 2))
     n_visitante = max(0, int(float(perfil_visitante.get("total_partidos_10anos", 0) or 0) / 2))
@@ -450,9 +481,10 @@ def probabilidad_over_conteo(
     fecha_referencia: Optional[date] = None,
     liga: Optional[str] = None,
     league_id: object = None,
+    pais: Optional[str] = None,
 ) -> Tuple[float, str, int]:
     """Use NB only after enough verified outcomes show over-dispersion; otherwise Poisson."""
-    observaciones = observaciones_cuenta(historial, tipo, fecha_referencia, liga, league_id)
+    observaciones = observaciones_cuenta(historial, tipo, fecha_referencia, liga, league_id, pais)
     size = _dispersion_nb(observaciones)
     if size is not None:
         return probabilidad_binomial_negativa_over(media, linea, size), "Binomial negativa (dispersión aprendida)", len(observaciones)

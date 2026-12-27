@@ -319,7 +319,8 @@ def _clave_partido(partido: Dict[str, object]) -> str:
 
 
 _SNAPSHOT_IMMUTABLE_FIELDS = (
-    "snapshot_id", "modelo_version", "pre_partido", "tipo_captura", "mercados",
+    "snapshot_id", "prediccion_id", "fixture_id", "modelo_version", "integridad_version",
+    "pre_partido", "tipo_captura", "mercados",
 )
 
 
@@ -435,7 +436,7 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
             }
             campos_liquidacion = (
                 "resultado_pick", "total_real", "total_estimado", "resultado_fuente",
-                "resultado_nota", "resultado_estimado", "marcador_final",
+                "resultado_nota", "resultado_estimado", "marcador_final", "resultado_disponible_en",
             )
             if partido.get("es_finalizado"):
                 for pick_nuevo in actual["picks_valor"]:
@@ -946,7 +947,9 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                 partido["odds"] = {}
         total_picks = seleccionar_picks_dia(partidos, historial_calibracion.get("partidos", []))
         datos["calibracion"] = {
-            "muestras_verificadas_por_mercado": metricas_calibracion(historial_calibracion.get("partidos", [])),
+            "muestras_verificadas_por_mercado": metricas_calibracion(
+                historial_calibracion.get("partidos", []), datetime.now(timezone.utc),
+            ),
             "mercados_con_calibracion_validada": sorted({
                 str(pick.get("tipo"))
                 for partido in partidos
@@ -994,7 +997,11 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
         datos["total_picks_valor"] = sum(1 for pick in datos["picks_valor"] if pick.get("tiene_valor"))
         datos["total_mercados_analizados"] = sum(len(partido.get("picks_valor", [])) for partido in partidos_publicos if not partido.get("es_finalizado"))
         datos["total_mercados_sin_valor"] = sum(1 for pick in datos["picks_valor"] if not pick.get("tiene_valor"))
-        datos["total_mercados_confianza_baja"] = sum(1 for pick in datos["picks_valor"] if pick.get("confianza") == "Baja")
+        bajas_por_cobertura = sum(
+            1 for pick in datos["picks_valor"] if pick.get("nivel_disponibilidad_datos") == "Baja"
+        )
+        datos["total_mercados_disponibilidad_baja"] = bajas_por_cobertura
+        datos["total_mercados_confianza_baja"] = bajas_por_cobertura  # compatibilidad; mide cobertura, no precisión.
         datos["total_partidos_analizados"] = sum(1 for partido in partidos_publicos if not partido.get("es_finalizado"))
         return datos
     except (OSError, UnicodeError, json.JSONDecodeError):

@@ -78,6 +78,7 @@
     const roi = (n) => n == null ? "—" : `${(Number(n) * 100).toFixed(2)}%`;
     const intervalo = (estimacion, ci) => estimacion == null ? "—" :
       `${pct(estimacion)} [${ci ? pct(ci[0]) + "–" + pct(ci[1]) : "sin IC"}]`;
+    const intervaloDecimal = (ci) => ci ? `${Number(ci[0]).toFixed(3)}–${Number(ci[1]).toFixed(3)}` : "Insuficiente";
     const tokenInput = document.querySelector("#token");
     tokenInput.value = previewInfo ? "" : (sessionStorage.getItem("edge_admin_token") || "");
     if (previewInfo) {
@@ -131,17 +132,25 @@
           const brier = item.brier_modelo_con_cuotas_pareadas == null || item.brier_mercado_sin_margen == null
             ? "—"
             : `${Number(item.brier_modelo_con_cuotas_pareadas).toFixed(3)} modelo · ${Number(item.brier_mercado_sin_margen).toFixed(3)} mercado`;
+          const logLoss = item.log_loss_modelo == null || item.log_loss_mercado_sin_margen == null
+            ? "—"
+            : `${Number(item.log_loss_modelo).toFixed(3)} modelo · ${Number(item.log_loss_mercado_sin_margen).toFixed(3)} mercado`;
           const metrics = [
             ["Resultados oficiales", item.partidos_finalizados_oficiales],
             ["Estimados excluidos", item.resultados_estimados_ignorados],
             ["Cuotas reales de cierre pareadas", item.n_picks_con_cuotas_reales],
             ["Pronósticos con cierre evaluado", item.capturas_cierre_prepartido_evaluadas],
             ["Brier · modelo / mercado", brier],
+            ["Log Loss · pronóstico archivado", item.log_loss_probabilidad_archivada == null ? "—" : Number(item.log_loss_probabilidad_archivada).toFixed(3)],
+            ["IC 99% temporal · diferencia Brier", intervaloDecimal(item.intervalo_diferencia_brier_99_bloques_temporales)],
+            ["Log Loss · modelo / mercado", logLoss],
+            ["IC 99% temporal · diferencia Log Loss", intervaloDecimal(item.intervalo_diferencia_log_loss_99_bloques_temporales)],
             ["VPP", intervalo(item.vpp, item.intervalos_95_aproximados?.vpp)],
             ["VPN", intervalo(item.vpn, item.intervalos_95_aproximados?.vpn)],
             ["Sensibilidad", intervalo(item.sensibilidad, item.intervalos_95_aproximados?.sensibilidad)],
             ["Especificidad", intervalo(item.especificidad, item.intervalos_95_aproximados?.especificidad)],
             ["ROI por unidad", roi(item.roi_por_unidad)],
+            ["IC 99% temporal · ROI", intervaloDecimal(item.intervalo_roi_99_bloques_temporales)],
           ];
           if (data.preview) metrics.splice(1, 0, ["Resultados sintéticos excluidos", item.resultados_sinteticos_excluidos || 0]);
           const grid = document.createElement("div");
@@ -206,7 +215,7 @@
             ? `última evaluación automática ${new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO")}`
             : "evaluación automática pendiente del primer ciclo";
         document.querySelector("#resumen").textContent =
-          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos archivados: ${data.datos_historicos} · ${evaluacion} · Persistencia: ${persistencia}. ${data.politica.nota}`;
+          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos: ${data.clasificacion_observaciones?.partidos_analizados ?? data.datos_historicos} · Mercados analizados: ${data.clasificacion_observaciones?.mercados_analizados ?? "—"} · Señales favorables/no favorables: ${data.clasificacion_observaciones?.senales_favorables ?? "—"}/${data.clasificacion_observaciones?.senales_no_favorables ?? "—"} · Prospectivas verificables: ${data.clasificacion_observaciones?.predicciones_prospectivas_verificables ?? "—"} · Legacy: ${data.clasificacion_observaciones?.predicciones_legacy ?? "—"} · Resultados oficiales/estimados/pendientes: ${data.clasificacion_observaciones?.resultados_oficiales ?? "—"}/${data.clasificacion_observaciones?.resultados_estimados ?? "—"}/${data.clasificacion_observaciones?.resultados_pendientes ?? "—"} · Económicamente evaluables: ${data.clasificacion_observaciones?.observaciones_economicamente_evaluables ?? "—"} · ${evaluacion} · Persistencia: ${persistencia}. ${data.politica.nota}`;
         contenido.hidden = false;
         estado.className = "ok";
         estado.textContent = data.preview

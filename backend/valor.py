@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from math import exp, factorial
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from .calibracion import calibrar_probabilidad
+    from .calibracion import INTEGRIDAD_VERSION, calibrar_probabilidad_detallada
     from .modelos_probabilidad import (
         MODELO_VERSION, fuerzas_goles, media_cuenta_jerarquica_equipos, parametro_dependencia_goles,
         probabilidad_1x_dixon_coles, probabilidad_implicita_sin_margen,
         probabilidad_over_conteo, probabilidad_poisson_over,
     )
 else:
-    from calibracion import calibrar_probabilidad
+    from calibracion import INTEGRIDAD_VERSION, calibrar_probabilidad_detallada
     from modelos_probabilidad import (
         MODELO_VERSION, fuerzas_goles, media_cuenta_jerarquica_equipos, parametro_dependencia_goles,
         probabilidad_1x_dixon_coles, probabilidad_implicita_sin_margen,
@@ -253,13 +253,70 @@ def _probabilidad_mercado_cuota(partido: Dict[str, object], market: Dict[str, ob
             over = valor.get("over") or valor.get("cuota_over") or valor.get("cuota") or valor.get("odd")
             under = valor.get("under") or valor.get("cuota_under")
             try:
-                if justa is not None:
-                    return cuota, float(justa), fuente
                 if over is not None and under is not None:
                     return cuota, probabilidad_implicita_sin_margen(float(over), float(under)), fuente
             except (TypeError, ValueError):
                 continue
     return cuota, None, "Cuota observada sin mercado pareado"
+
+
+def _instante_partido_utc(partido: Dict[str, object]) -> Optional[datetime]:
+    for campo in ("fecha", "fecha_local"):
+        try:
+            instante = datetime.fromisoformat(str(partido.get(campo) or "").replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if instante.tzinfo is None:
+            continue
+        return instante.astimezone(timezone.utc)
+    return None
+
+
+def _cuota_identidad_verificada(partido: Dict[str, object], market: Dict[str, object]) -> bool:
+    """Require complete source evidence before any economic comparison is evaluable."""
+    if partido.get("fixture_id") is None:
+        return False
+    tipo = str(market["tipo"])
+    expected_line = market.get("linea")
+    for root in (partido.get("odds"), partido.get("cuotas"), partido.get("mercados")):
+        if not isinstance(root, dict):
+            continue
+        raw = root.get(tipo)
+        if not isinstance(raw, dict):
+            continue
+        market_id = raw.get("mercado_id") or raw.get("market_id") or raw.get("tipo")
+        if str(market_id or "") != tipo:
+            continue
+        try:
+            line_matches = expected_line is None and raw.get("linea") is None
+            if expected_line is not None:
+                line_matches = abs(float(raw.get("linea")) - float(expected_line)) <= 1e-9
+        except (TypeError, ValueError):
+            line_matches = False
+        if not line_matches:
+            continue
+        if str(raw.get("periodo") or "") != "reglamentario_90m":
+            continue
+        if not (raw.get("bookmaker_id") or raw.get("bookmaker_name")):
+            continue
+        try:
+            captured = datetime.fromisoformat(str(raw.get("capturada_en") or "").replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if captured.tzinfo is None:
+            continue
+        kickoff = _instante_partido_utc(partido)
+        if kickoff is None or captured.astimezone(timezone.utc) >= kickoff:
+            continue
+        if raw.get("reglas_liquidacion_verificadas") is not True:
+            continue
+        try:
+            over, under = float(raw.get("over")), float(raw.get("under"))
+        except (TypeError, ValueError):
+            continue
+        if over > 1 and under > 1 and raw.get("cuota_estimada") is not True:
+            return True
+    return False
 
 
 def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object], historial: object = None) -> Tuple[float, str, bool, str, int]:
@@ -276,7 +333,7 @@ def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object],
         )
         p_equipo = probabilidad_poisson_over(media_local + media_visitante, 2.5)
         rho, observaciones_modelo = parametro_dependencia_goles(
-            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"),
+            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"), partido.get("pais"),
         )
         dependencia = "dependencia Dixon-Coles rho={:.3f} ({} marcadores)".format(rho, observaciones_modelo) if rho is not None else "Dixon-Coles pendiente de muestra suficiente ({} marcadores)".format(observaciones_modelo)
         motivo = "Goles esperados {:.2f}-{:.2f}; {} · {}".format(media_local, media_visitante, detalle_fuerzas, dependencia)
@@ -288,7 +345,7 @@ def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object],
             partido, local, visitante, liga["goles_local"], liga["goles_visitante"], historial, fecha_referencia,
         )
         rho, observaciones_modelo = parametro_dependencia_goles(
-            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"),
+            historial, fecha_referencia, str(partido.get("liga") or ""), liga["goles_local"], liga["goles_visitante"], partido.get("league_id"), partido.get("pais"),
         )
         p_equipo = probabilidad_1x_dixon_coles(media_local, media_visitante, rho)
         detalle_dependencia = "Dixon-Coles rho={:.3f}".format(rho) if rho is not None else "independencia provisional ({} marcadores; insuficientes para estimar Dixon-Coles)".format(observaciones_modelo)
@@ -300,10 +357,10 @@ def _probabilidad_mercado(partido: Dict[str, object], market: Dict[str, object],
         media, muestras_equipos, fuente_media = media_cuenta_jerarquica_equipos(
             media_liga, historial, str(tipo), partido.get("local_id"), partido.get("local"),
             partido.get("visitante_id"), partido.get("visitante"), fecha_referencia,
-            str(partido.get("liga") or ""), partido.get("league_id"),
+            str(partido.get("liga") or ""), partido.get("league_id"), partido.get("pais"),
         )
         p_equipo, modelo, muestras_liga = probabilidad_over_conteo(
-            media, float(market["linea"]), historial, str(tipo), fecha_referencia, str(partido.get("liga") or ""), partido.get("league_id"),
+            media, float(market["linea"]), historial, str(tipo), fecha_referencia, str(partido.get("liga") or ""), partido.get("league_id"), partido.get("pais"),
         )
         observaciones_modelo = max(muestras_equipos, muestras_liga)
         fuente = partido.get(str(market["clave"]), {})
@@ -331,26 +388,27 @@ def calcular_picks_valor_partido(partido: Dict[str, object], historial: object =
         if cuota is None:
             cuota = CUOTAS_REFERENCIA[market["tipo"]]
         implicita = implicita_justa if implicita_justa is not None else 1.0 / cuota
-        comparacion_estimada = cuota_estimada or implicita_justa is None
+        identidad_cuota_verificada = _cuota_identidad_verificada(partido, market)
+        comparacion_estimada = not identidad_cuota_verificada
         probabilidad_base, motivo, probabilidad_estimada, modelo, observaciones_modelo = calculo
-        probabilidad, observaciones_calibracion, calibracion_activa = calibrar_probabilidad(
-            probabilidad_base, str(market["tipo"]), historial, _fecha_calibracion(partido),
+        probabilidad, observaciones_calibracion, calibracion_activa, motivo_calibracion = calibrar_probabilidad_detallada(
+            probabilidad_base, str(market["tipo"]), historial, _instante_partido_utc(partido),
         )
         if calibracion_activa:
             motivo += " · Calibración superó el backtest cronológico con {} resultados verificados".format(observaciones_calibracion)
         edge = probabilidad - implicita
+        edge_sin_margen = edge if identidad_cuota_verificada and implicita_justa is not None else None
+        probabilidad_equilibrio = (1.0 / cuota) if not cuota_estimada else None
+        edge_equilibrio = (probabilidad - probabilidad_equilibrio) if probabilidad_equilibrio is not None else None
+        valor_esperado = (probabilidad * cuota - 1.0) if identidad_cuota_verificada else None
         _, confianza, badge_datos, n_muestra = _datos_usados(partido)
+        # Kelly sizing is suspended during the scientific validation phase.
         stake_pct = 0.0
-        if not comparacion_estimada and edge >= EDGE_MINIMO:
-            stake = (edge / (cuota - 1.0)) * FRACCION_KELLY
-            stake_pct = min(STAKE_MAXIMO, max(STAKE_MINIMO, stake)) * 100.0
-            if confianza == "Baja":
-                stake_pct = min(1.0, stake_pct)
-        # A model edge against a reference price or a vigged single price is provisional.
-        tiene_valor = not comparacion_estimada and edge is not None and edge >= EDGE_MINIMO
+        tiene_valor = bool(identidad_cuota_verificada and edge_sin_margen is not None and edge_sin_margen >= EDGE_MINIMO)
         candidatos.append({
             "tipo": market["tipo"],
             "modelo_version": MODELO_VERSION,
+            "integridad_version": INTEGRIDAD_VERSION,
             "mercado": market["etiqueta"],
             "linea": market["linea"],
             "probabilidad_real": probabilidad,
@@ -363,20 +421,41 @@ def calcular_picks_valor_partido(partido: Dict[str, object], historial: object =
             "muestras_modelo_oficiales": observaciones_modelo,
             "probabilidad_implicita": implicita,
             "probabilidad_implicita_pct": implicita * 100.0,
+            "probabilidad_referencia_edge": implicita,
+            "edge_base_tipo": (
+                "MERCADO_SIN_MARGEN_VERIFICADO" if identidad_cuota_verificada and implicita_justa is not None
+                else "MERCADO_SIN_MARGEN_NO_VALIDADO" if implicita_justa is not None
+                else "CUOTA_ESTIMADA" if cuota_estimada
+                else "PROBABILIDAD_IMPLICITA_BRUTA"
+            ),
+            "probabilidad_mercado_sin_margen": implicita_justa if identidad_cuota_verificada else None,
             "comparacion_estimada": comparacion_estimada,
             "cuota_fuente": fuente_cuota,
             "edge": edge,
             "edge_pct": edge * 100.0 if edge is not None else None,
+            "edge_mercado_sin_margen": edge_sin_margen,
+            "edge_mercado_sin_margen_pp": edge_sin_margen * 100.0 if edge_sin_margen is not None else None,
+            "probabilidad_equilibrio_cuota": probabilidad_equilibrio,
+            "edge_probabilidad_equilibrio": edge_equilibrio,
+            "valor_esperado_teorico": valor_esperado,
+            "comparacion_economica": "EVALUABLE" if identidad_cuota_verificada else "NO_EVALUABLE",
+            "identidad_mercado_verificada": identidad_cuota_verificada,
+            "motivo_no_evaluable": None if identidad_cuota_verificada else "Faltan correspondencia, periodo, casa, fecha o reglas de liquidación verificables.",
             "tiene_valor": tiene_valor,
             "estado_valor": "VALOR" if tiene_valor else "SIN VALOR",
             "cuota": cuota,
             "cuota_estimada": cuota_estimada,
             "stake_pct": stake_pct,
-            "confianza": confianza or "Media",
+            "stake_estado": "SUSPENDIDO_FASE_EXPERIMENTAL",
+            "confianza": "NO_ESTIMADA",
+            "nivel_disponibilidad_datos": confianza or "Media",
+            "confianza_predictiva": "NO_ESTIMADA",
+            "nota_confianza": "La cobertura histórica y el tamaño de muestra describen disponibilidad; no garantizan precisión predictiva.",
             "datos_usados": _datos_usados(partido)[0],
             "badge_datos": badge_datos,
             "partidos_muestra": n_muestra,
             "motivo": motivo,
+            "motivo_calibracion": motivo_calibracion,
         })
     return sorted(candidatos, key=lambda pick: pick["edge"] if pick["edge"] is not None else -1.0, reverse=True)
 
@@ -413,6 +492,7 @@ def liquidar_picks_finalizados(partido: Dict[str, object], resultado: Optional[D
         return
     goles_local = fuente.get("marcador_local", partido.get("goles_local"))
     goles_visitante = fuente.get("marcador_visitante", partido.get("goles_visitante"))
+    disponible_en = fuente.get("consultado_en") or datetime.now(timezone.utc).isoformat()
     for pick in picks:
         tipo = pick.get("tipo")
         if tipo == "goles_over_2_5" and goles_local is not None and goles_visitante is not None:
@@ -448,3 +528,4 @@ def liquidar_picks_finalizados(partido: Dict[str, object], resultado: Optional[D
                 continue
         pick["resultado_fuente"] = "API-Football"
         pick["resultado_estimado"] = False
+        pick["resultado_disponible_en"] = disponible_en
