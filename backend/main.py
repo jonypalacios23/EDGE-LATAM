@@ -1043,8 +1043,12 @@ def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
     ]
     picks_pendientes = sum(1 for _, pick in picks_por_partido if pick.get("resultado_pick") not in {"GANADO", "PERDIDO"})
     picks_estimados = sum(1 for _, pick in picks_liquidados if pick.get("resultado_estimado") is True)
-    picks_no_verificados = len(picks_liquidados) - len(liquidados_verificados)
     ids_picks_verificados = {id(pick) for pick in liquidados_verificados}
+    picks_no_verificados = sum(
+        1 for _, pick in picks_liquidados
+        if pick.get("resultado_estimado") is not True
+        and id(pick) not in ids_picks_verificados
+    )
     picks_legacy_confirmados = sum(
         1 for partido, pick in picks_liquidados
         if partido in partidos_legacy and id(pick) in ids_picks_verificados

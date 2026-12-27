@@ -185,7 +185,10 @@ def test_resumen_historico_identifica_global_legacy_prospectivo_pendiente_y_sin_
     unknown = _partido_fixture("GANADO")
     unknown["fixture_id"] = 9104
     unknown["picks_valor"][0]["resultado_fuente"] = "demo"
-    with patch("main.read_history", return_value=({"partidos": [legacy, prospectivo, pending, unknown]}, None)), \
+    estimated = _partido_fixture("GANADO")
+    estimated["fixture_id"] = 9105
+    estimated["picks_valor"][0]["resultado_estimado"] = True
+    with patch("main.read_history", return_value=({"partidos": [legacy, prospectivo, pending, unknown, estimated]}, None)), \
          patch("main.partido_en_liga_habilitada", return_value=True):
         respuesta = main.obtener_historico()
     resumen = respuesta["resumen"]
@@ -194,9 +197,10 @@ def test_resumen_historico_identifica_global_legacy_prospectivo_pendiente_y_sin_
     assert resumen["perdidos"] == 1
     assert resumen["partidos_legacy"] == 1
     assert resumen["partidos_prospectivos_clasificados"] == 1
-    assert resumen["partidos_sin_clasificacion"] == 2
+    assert resumen["partidos_sin_clasificacion"] == 3
     assert resumen["picks_legacy_confirmados"] == 1
     assert resumen["picks_pendientes"] == 1
+    assert resumen["picks_estimados"] == 1
     assert resumen["picks_liquidados_sin_verificacion_oficial"] == 1
     assert "no equivalen al rendimiento prospectivo" in resumen["nota"]
 
