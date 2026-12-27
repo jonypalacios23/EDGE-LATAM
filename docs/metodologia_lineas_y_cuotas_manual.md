@@ -24,6 +24,8 @@ Lista de Hoy usa la probabilidad sin margen cuando hay cuotas pareadas de ambos 
 
 Los análisis manuales solo calculan una respuesta en memoria. No crean snapshots, no se persisten en el histórico y no son evidencia prospectiva. En Preview se identifican expresamente como simulaciones con datos sintéticos.
 
-## Decisión de terminología pendiente
+## Terminología aprobada para analizadores manuales
 
-La etiqueta manual actual `APOSTAR` puede leerse como oportunidad validada aunque provenga de una sola cuota y una estimación. Se recomienda al propietario considerar etiquetas neutrales como `SEÑAL ESTIMADA` y `SIN SEÑAL`, acompañadas por el edge bruto. No se cambia esa clasificación ni su terminología de resultado sin autorización metodológica expresa.
+La interfaz de Partido Completo y de los cuatro analizadores individuales presenta `SEÑAL FAVORABLE` o `SEÑAL NO FAVORABLE`. Estas etiquetas describen la clasificación estadística existente; no son instrucciones de apuesta ni certifican una oportunidad validada. Las fórmulas, umbrales, probabilidades, Edge y criterios internos de clasificación permanecen sin cambios.
+
+Los resultados manuales siguen siendo simulaciones en memoria basadas en una sola cuota y su probabilidad implícita bruta (`1/cuota`). No equivalen a la comparación de mercado con cuotas pareadas de Lista de Hoy ni a evidencia prospectiva registrada. La etiqueta de presentación no modifica esa distinción ni los identificadores o contratos internos.

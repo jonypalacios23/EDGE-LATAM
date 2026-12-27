@@ -70,6 +70,20 @@ def test_manual_outputs_explain_raw_odds_and_are_not_prospective_evidence():
     assert "Los parámetros cambiaron durante el análisis" in source
 
 
+def test_manual_analyzers_use_approved_signal_labels_without_changing_contracts():
+    source = _read("frontend/index.html")
+    methodology = _read("docs/metodologia_lineas_y_cuotas_manual.md")
+    assert source.count("✅ SEÑAL FAVORABLE") == 2
+    assert source.count("⛔ SEÑAL NO FAVORABLE") == 2
+    assert "✅ APOSTAR" not in source and "⛔ NO APOSTAR" not in source
+    assert 'analisis.recomendacion !== "NO HAY VALOR"' in source
+    assert 'recomendacion === "NO HAY VALOR"' in source
+    assert "Ningún mercado presenta una señal favorable." in source
+    assert "4 mercados presentan una señal favorable." in source
+    assert "no son instrucciones de apuesta" in methodology
+    assert "No equivalen a la comparación de mercado con cuotas pareadas" in methodology
+
+
 if __name__ == "__main__":
     tests = [
         test_admin_filter_normalizes_case_and_accents_without_changing_labels,
@@ -78,6 +92,7 @@ if __name__ == "__main__":
         test_preview_reload_message_is_only_shown_after_preview_fetch_result,
         test_manual_and_list_corner_lines_are_intentionally_distinct_and_visible,
         test_manual_outputs_explain_raw_odds_and_are_not_prospective_evidence,
+        test_manual_analyzers_use_approved_signal_labels_without_changing_contracts,
     ]
     for test in tests:
         test()

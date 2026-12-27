@@ -912,14 +912,14 @@
           return `
             <article class="fila-resultado ${positivo ? "fila-apuesta" : "fila-no-apuesta"}">
               <strong>${analisis.mercado} · ${analisis.opcion}</strong><br>
-              ${positivo ? "✅ APOSTAR" : "⛔ NO APOSTAR"}<br>
+              ${positivo ? "✅ SEÑAL FAVORABLE" : "⛔ SEÑAL NO FAVORABLE"}<br>
               Probabilidad estimada: ${(analisis.probabilidad * 100).toFixed(1)}% · Probabilidad implícita bruta: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge bruto: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)} pp · Valor calculado por el módulo: ${Number(analisis.valor).toFixed(1)}%
             </article>
           `;
         }).join("");
         const resumen = apuestas === 0
-          ? "No hay señales de valor en este partido."
-          : `${apuestas} de 4 mercados muestran valor.`;
+          ? "Ningún mercado presenta una señal favorable."
+          : `${apuestas} de 4 mercados presentan una señal favorable.`;
 
         resultadoCompleto.innerHTML = `
           <h2 id="resumen_partido"></h2>
@@ -984,7 +984,7 @@
             <div><strong>Valor calculado por el módulo:</strong> ${Number(analisis.valor).toFixed(2)}%</div>
           </div>
           <p class="recomendacion ${recomendacion === "NO HAY VALOR" ? "sin-valor" : "con-valor"}">
-            ${recomendacion === "NO HAY VALOR" ? "⛔ NO APOSTAR" : "✅ APOSTAR"}
+            ${recomendacion === "NO HAY VALOR" ? "⛔ SEÑAL NO FAVORABLE" : "✅ SEÑAL FAVORABLE"}
           </p>
           <p class="nota-cuotas">${previewInfo ? "PREVIEW · Simulación manual con datos ingresados. " : "Simulación manual. "}La probabilidad implícita usa una sola cuota (1/cuota), sin quitar el margen completo del mercado. El veredicto usa el valor calculado por este módulo; el Edge bruto en pp no es ese umbral. Este análisis no se registra como evidencia prospectiva.</p>
         `;
