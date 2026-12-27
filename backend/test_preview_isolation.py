@@ -121,8 +121,8 @@ def test_public_routes_serve_only_frozen_data_and_admin_demo_needs_no_real_token
     assert len(board["partidos"]) == 3
     assert len(history["partidos"]) == 2
     assert len(today["partidos"]) == 3
-    assert len(admin["mercados"]) == 3
-    assert admin["preview"]["version"] == "demo-1.0.0"
+    assert len(admin["mercados"]) == 7
+    assert admin["preview"]["version"] == "demo-1.0.1"
     assert board["preview"]["nature"] == "synthetic"
 
 
@@ -166,7 +166,7 @@ def test_dataset_covers_scheduled_live_final_markets_and_separated_history():
     assert any(not pick["tiene_valor"] for match in matches for pick in match["picks_valor"])
     history = preview_mode.preview_payload("historico")["partidos"]
     assert {match["clasificacion_observacion"] for match in history} == {
-        "prospectiva_verificable", "legacy_historica",
+        "prospectiva_demo_no_evaluable", "legacy_historica",
     }
 
 
@@ -174,13 +174,15 @@ def test_admin_html_and_home_are_branded_and_navigation_is_relative():
     html = "<html><head><!-- EDGE_PREVIEW_BOOTSTRAP --></head><body><!-- EDGE_PREVIEW_BANNER --></body></html>"
     decorated = preview_mode.decorate_preview_html(html)
     assert preview_mode.PREVIEW_LABEL in decorated
-    assert "demo-1.0.0" in decorated
+    assert "demo-1.0.1" in decorated
     source = (Path(__file__).resolve().parents[1] / "frontend" / "index.html").read_text(encoding="utf-8")
     assert 'href="/admin"' in source
     assert "https://edge-latam.vercel.app" not in source
     config = json.loads((Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8"))
     bundled = config["functions"]["api/index.py"]["includeFiles"]
-    assert "backend/preview_dataset.json" in bundled and "frontend/*.html" in bundled
+    assert "backend/preview_dataset.json" in bundled
+    assert "backend/preview_dataset_1.0.0.json" in bundled
+    assert "frontend/*.html" in bundled
 
 
 def test_production_provider_path_is_not_disabled_by_preview_guard():

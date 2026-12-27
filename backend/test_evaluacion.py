@@ -170,6 +170,37 @@ def test_endpoint_publico_no_expone_snapshots_internos():
     assert "odds" not in publico
 
 
+def test_resumen_historico_identifica_global_legacy_prospectivo_pendiente_y_sin_fuente():
+    import main
+
+    legacy = _partido_fixture("GANADO")
+    legacy["fixture_id"] = 9101
+    legacy["clasificacion_observacion"] = "legacy_historica"
+    prospectivo = _partido_fixture("PERDIDO", recomendacion=False)
+    prospectivo["fixture_id"] = 9102
+    prospectivo["clasificacion_observacion"] = "prospectiva_verificable"
+    pending = _partido_fixture("PENDIENTE")
+    pending["fixture_id"] = 9103
+    pending["picks_valor"][0]["resultado_fuente"] = None
+    unknown = _partido_fixture("GANADO")
+    unknown["fixture_id"] = 9104
+    unknown["picks_valor"][0]["resultado_fuente"] = "demo"
+    with patch("main.read_history", return_value=({"partidos": [legacy, prospectivo, pending, unknown]}, None)), \
+         patch("main.partido_en_liga_habilitada", return_value=True):
+        respuesta = main.obtener_historico()
+    resumen = respuesta["resumen"]
+    assert resumen["picks_verificados"] == 2
+    assert resumen["ganados"] == 1
+    assert resumen["perdidos"] == 1
+    assert resumen["partidos_legacy"] == 1
+    assert resumen["partidos_prospectivos_clasificados"] == 1
+    assert resumen["partidos_sin_clasificacion"] == 2
+    assert resumen["picks_legacy_confirmados"] == 1
+    assert resumen["picks_pendientes"] == 1
+    assert resumen["picks_liquidados_sin_verificacion_oficial"] == 1
+    assert "no equivalen al rendimiento prospectivo" in resumen["nota"]
+
+
 if __name__ == "__main__":
     pruebas = [
         test_snapshot_identifica_precios_pareados_y_estado_prepartido,
@@ -177,6 +208,7 @@ if __name__ == "__main__":
         test_admin_endpoint_requires_configured_secret_and_valid_header,
         test_historico_guarda_snapshot_sin_escribirlo_de_nuevo_si_no_cambia,
         test_endpoint_publico_no_expone_snapshots_internos,
+        test_resumen_historico_identifica_global_legacy_prospectivo_pendiente_y_sin_fuente,
     ]
     for prueba in pruebas:
         prueba()

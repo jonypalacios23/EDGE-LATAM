@@ -46,7 +46,7 @@
       <h1>Control interno de evidencia</h1>
       <a class="volver" id="volver" href="/">← Volver a EDGE LATAM</a>
     </div>
-    <p class="nota">Se muestran todas las ligas habilitadas. Las que aún no tienen registros aparecen como “RECOPILANDO”. La evaluación prospectiva se actualiza automáticamente cada 15 minutos. Los resultados estimados y las cuotas no reales no cuentan como evidencia verificada.</p>
+    <p id="nota_metodologia" class="nota">Se muestran todas las ligas habilitadas. Las que aún no tienen registros aparecen como “RECOPILANDO”. La evaluación prospectiva se actualiza automáticamente cada 15 minutos. Los resultados estimados y las cuotas no reales no cuentan como evidencia verificada.</p>
     <div class="controls">
       <label>Token de administración
         <input id="token" type="password" autocomplete="current-password" placeholder="EDGE_ADMIN_TOKEN">
@@ -60,6 +60,7 @@
         <input id="filtro" type="search" placeholder="Ej.: Colombia, Serie A, córners…" autocomplete="off">
       </label>
       <div id="filas" aria-live="polite"></div>
+      <p id="sin_coincidencias" class="nota" role="status" hidden>No se encontraron coincidencias. Intenta buscar otra liga o mercado.</p>
     </section>
   </main>
   <script>
@@ -71,6 +72,8 @@
     const contenido = document.querySelector("#contenido");
     const filas = document.querySelector("#filas");
     const filtro = document.querySelector("#filtro");
+    const sinCoincidencias = document.querySelector("#sin_coincidencias");
+    const normalizarBusqueda = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
     const pct = (n) => n == null ? "—" : `${(Number(n) * 100).toFixed(1)}%`;
     const roi = (n) => n == null ? "—" : `${(Number(n) * 100).toFixed(2)}%`;
     const intervalo = (estimacion, ci) => estimacion == null ? "—" :
@@ -80,6 +83,7 @@
     if (previewInfo) {
       document.querySelector(".controls").hidden = true;
       estado.textContent = `Demostración congelada · ${previewInfo.version} · ${previewInfo.reference_date}`;
+      document.querySelector("#nota_metodologia").textContent = "Preview: automatizaciones reales bloqueadas. Los estados y fechas del panel son ejemplos congelados; no indican ejecuciones ni comprobaciones de Blob.";
     }
     if (["localhost", "127.0.0.1"].includes(location.hostname) && ["5500", "8000"].includes(location.port)) {
       document.querySelector("#volver").href = `${location.protocol}//${location.hostname}:5500/`;
@@ -107,7 +111,7 @@
         for (const item of data.mercados || []) {
           const card = document.createElement("article");
           card.className = "mercado-card";
-          card.dataset.search = `${item.pais || ""} ${item.liga || ""} ${item.mercado || ""} ${item.estado_evidencia || ""}`.toLocaleLowerCase("es");
+          card.dataset.search = normalizarBusqueda(`${item.pais || ""} ${item.liga || ""} ${item.mercado || ""} ${item.estado_evidencia || ""}`);
           const heading = document.createElement("div");
           heading.className = "mercado-cabecera";
           const title = document.createElement("div");
@@ -139,6 +143,7 @@
             ["Especificidad", intervalo(item.especificidad, item.intervalos_95_aproximados?.especificidad)],
             ["ROI por unidad", roi(item.roi_por_unidad)],
           ];
+          if (data.preview) metrics.splice(1, 0, ["Resultados sintéticos excluidos", item.resultados_sinteticos_excluidos || 0]);
           const grid = document.createElement("div");
           grid.className = "metricas-grid";
           for (const [label, value] of metrics) {
@@ -163,16 +168,18 @@
             mercadosLiga.className = "liga-mercados";
             details.append(summary, mercadosLiga);
             filas.appendChild(details);
-            grupo = { details, mercados: mercadosLiga, total: 0 };
+          grupo = { details, summary, mercados: mercadosLiga, total: 0 };
             gruposLiga.set(claveLiga, grupo);
           }
           grupo.mercados.appendChild(card);
           grupo.total += 1;
-          grupo.details.querySelector("summary").textContent = `${item.liga || "Liga sin identificar"} · ${item.pais || ""} (${grupo.total} mercados)`;
+          grupo.summary.textContent = `${item.liga || "Liga sin identificar"} · ${item.pais || ""} (${grupo.total} mercados)`;
         }
         filtro.value = "";
+        sinCoincidencias.hidden = true;
         filtro.oninput = () => {
-          const consulta = filtro.value.trim().toLocaleLowerCase("es");
+          const consulta = normalizarBusqueda(filtro.value.trim());
+          let coincidenciasTotales = 0;
           for (const liga of filas.children) {
             let visibles = 0;
             for (const card of liga.querySelectorAll(".mercado-card")) {
@@ -180,10 +187,26 @@
               if (!card.hidden) visibles += 1;
             }
             liga.hidden = visibles === 0;
+            coincidenciasTotales += visibles;
+            const grupo = [...gruposLiga.values()].find((item) => item.details === liga);
+            if (grupo) {
+              grupo.summary.textContent = consulta
+                ? `${grupo.details.querySelector("summary").textContent.split(" (")[0]} (${visibles} de ${grupo.total} mercados)`
+                : `${grupo.details.querySelector("summary").textContent.split(" (")[0]} (${grupo.total} mercados)`;
+            }
           }
+          sinCoincidencias.hidden = !consulta || coincidenciasTotales > 0;
         };
+        const persistencia = data.preview
+          ? "dataset sintético congelado (sin consulta a Blob)"
+          : data.persistencia === "vercel_blob" ? "persistente (Vercel Blob)" : "archivo local; no persiste entre instancias de Vercel";
+        const evaluacion = data.preview
+          ? "DEMO: ninguna evaluación automática ejecutada"
+          : data.evaluacion_automatica?.evaluado_en
+            ? `última evaluación automática ${new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO")}`
+            : "evaluación automática pendiente del primer ciclo";
         document.querySelector("#resumen").textContent =
-          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos archivados: ${data.datos_historicos} · Última evaluación automática: ${data.evaluacion_automatica?.evaluado_en ? new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO") : "pendiente del primer ciclo"} · Almacenamiento: ${data.persistencia === "vercel_blob" ? "persistente (Vercel Blob)" : "archivo local; no persiste entre instancias de Vercel"}. ${data.politica.nota}`;
+          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos archivados: ${data.datos_historicos} · ${evaluacion} · Persistencia: ${persistencia}. ${data.politica.nota}`;
         contenido.hidden = false;
         estado.className = "ok";
         estado.textContent = data.preview

@@ -210,6 +210,7 @@
       <h1>Lista de Hoy</h1>
       <p id="banner_valor" class="banner-valor" aria-live="polite"></p>
       <button id="actualizar_lista" type="button" class="boton-actualizar-partido">Actualizar partidos</button>
+      <p id="aviso_preview_recarga" class="nota-cuotas" role="status" hidden></p>
       <ul id="lista_apuestas_hoy" aria-live="polite"></ul>
     </section>
 
@@ -385,6 +386,8 @@
     let mercadoActivo = "corners";
     let analisisCompletoVigente = false;
     let analisisIndividualVigente = false;
+    let solicitudCompletaActual = 0;
+    let solicitudIndividualActual = 0;
     const valoresPorMercado = Object.fromEntries(
       Object.entries(mercados).map(([clave, mercado]) => [
         clave,
@@ -576,7 +579,7 @@
     }
 
     async function cargarPartidosPorLiga() {
-      if (cargandoListaHoy) return;
+      if (cargandoListaHoy) return null;
       cargandoListaHoy = true;
       try {
         const respuesta = await fetch(apiUrl(`/api/partidos?v=${Date.now()}`), { cache: "no-store" });
@@ -606,7 +609,7 @@
         const picksVerdes = partidos.reduce((suma, p) => suma + (p.picks_valor || []).filter((pick) => pick.tiene_valor).length, 0);
         const partidosConValor = partidos.filter((p) => (p.picks_valor || []).some((pick) => pick.tiene_valor)).length;
         bannerValor.textContent = `${partidos.length} partidos hoy · ${partidosConValor} partidos con valor · ${picksVerdes} de ${totalMercados} mercados recomendados`;
-        if (firma === firmaListaHoy) return;
+        if (firma === firmaListaHoy) return true;
         const listaYaRenderizada = firmaListaHoy !== null;
         const estadoAbierto = new Set(
           [...listaApuestasHoy.querySelectorAll("details[data-refresh-key][open]")]
@@ -658,6 +661,7 @@
             .find((detalle) => detalle.dataset.refreshKey === claveEnfocada);
           reemplazo?.querySelector("summary")?.focus({ preventScroll: true });
         }
+        return true;
       } catch (error) {
         console.error("Error al cargar partidos:", error);
         bannerValor.textContent = "No se pudo actualizar la lista de partidos.";
@@ -667,6 +671,7 @@
           aviso.textContent = "Intenta actualizar en unos minutos.";
           listaApuestasHoy.appendChild(aviso);
         }
+        return false;
       } finally {
         cargandoListaHoy = false;
       }
@@ -681,8 +686,12 @@
         if (!respuesta.ok) throw new Error(typeof datos.detail === "string" ? datos.detail : datos.detail?.detail || "No se pudo cargar el histórico.");
         const partidos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const resumen = datos.resumen || {};
-        const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
-        resumenHistorico.textContent = `Resultados confirmados: ${resumen.ganados || 0} ganados · ${resumen.perdidos || 0} perdidos · ${acierto} de acierto. ${resumen.picks_estimados || 0} veredictos provisionales.`;
+        if (datos.preview) {
+          resumenHistorico.textContent = `Demostración sintética: ${resumen.partidos_sinteticos || 0} registros y ${resumen.picks_sinteticos || 0} resultados de ejemplo (${resumen.ganados_sinteticos || 0} ganados, ${resumen.perdidos_sinteticos || 0} perdidos). No son resultados oficiales ni rendimiento prospectivo.`;
+        } else {
+          const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
+          resumenHistorico.textContent = `Resumen descriptivo global (incluye legacy; no es solo rendimiento prospectivo): ${resumen.ganados || 0} ganados · ${resumen.perdidos || 0} perdidos · ${acierto} de acierto. Legacy: ${resumen.partidos_legacy || 0} partidos · Registros etiquetados prospectivos: ${resumen.partidos_prospectivos_clasificados || 0} · Sin clasificación: ${resumen.partidos_sin_clasificacion || 0}. Pendientes: ${resumen.picks_pendientes || 0} · Provisionales: ${resumen.picks_estimados || 0} · Liquidados sin verificación oficial: ${resumen.picks_liquidados_sin_verificacion_oficial || 0}.`;
+        }
         const firma = JSON.stringify(partidos.map((partido) => [
           partido.fixture_id, partido.local, partido.visitante, partido.fecha_local,
           partido.marcador_final, (partido.picks_valor || []).map((pick) => [
@@ -716,18 +725,27 @@
           const titulo = document.createElement("h3");
           titulo.textContent = `${partido.local} vs ${partido.visitante} · ${partido.marcador_final || "Finalizado"} · ${nombreLigaVisible(partido)}`;
           tarjeta.appendChild(titulo);
-          if (partido.clasificacion_observacion) {
-            const clase = document.createElement("p");
-            clase.className = "nota-historico";
-            clase.textContent = partido.clasificacion_observacion === "legacy_historica"
-              ? "Registro legacy · separado de métricas prospectivas"
-              : "Registro prospectivo · evidencia temporal simulada";
-            tarjeta.appendChild(clase);
-          }
+          const clase = document.createElement("p");
+          clase.className = "nota-historico";
+          clase.textContent = partido.clasificacion_observacion === "legacy_historica"
+            ? "Registro legacy · separado de métricas prospectivas"
+            : partido.clasificacion_observacion === "prospectiva_demo_no_evaluable"
+              ? "Demo sintética · sin evidencia prospectiva evaluable"
+              : partido.clasificacion_observacion === "prospectiva_verificable"
+                ? datos.preview ? "Demo sintética · etiqueta prospectiva ilustrativa" : "Registro prospectivo · evidencia temporal registrada"
+                : "Sin clasificación prospectiva confirmada";
+          tarjeta.appendChild(clase);
           (partido.picks_valor || []).forEach((pick) => {
             const linea = document.createElement("p");
             const simbolo = pick.resultado_pick === "GANADO" ? "✅" : pick.resultado_pick === "PERDIDO" ? "❌" : "—";
-            linea.textContent = `${simbolo} ${pick.mercado}: ${pick.resultado_pick || "Sin veredicto"}${pick.resultado_estimado ? " · Resultado provisional" : ""}`;
+            const verificacion = pick.resultado_demo
+              ? " · Demo sintético, no oficial"
+              : pick.resultado_estimado
+                ? " · Resultado provisional"
+                : ["GANADO", "PERDIDO"].includes(pick.resultado_pick) && !["API-Football", "API Football"].includes(pick.resultado_fuente)
+                  ? " · Sin verificación oficial"
+                  : "";
+            linea.textContent = `${simbolo} ${pick.mercado}: ${pick.resultado_pick || "Pendiente de liquidación"}${verificacion}`;
             tarjeta.appendChild(linea);
           });
           elemento.appendChild(tarjeta);
@@ -813,11 +831,23 @@
     window.addEventListener("pageshow", iniciarActualizacionListaHoy);
     iniciarActualizacionListaHoy();
     cargarListaHoy();
-    botonActualizarLista.addEventListener("click", cargarListaHoy);
+      const avisoRecargaPreview = document.querySelector("#aviso_preview_recarga");
+      botonActualizarLista.addEventListener("click", async () => {
+        avisoRecargaPreview.hidden = true;
+        const recargado = await cargarPartidosPorLiga();
+        if (recargado === null) return;
+        if (previewInfo) {
+        avisoRecargaPreview.hidden = false;
+        avisoRecargaPreview.textContent = recargado
+          ? "Datos de demostración recargados. No se consultaron fuentes en vivo."
+          : "No se pudo recargar el dataset de demostración. No se consultaron fuentes en vivo.";
+      }
+    });
 
     formularioCompleto.addEventListener("submit", async (evento) => {
       evento.preventDefault();
       if (!formularioCompleto.reportValidity()) return;
+      const solicitudId = ++solicitudCompletaActual;
       resultadoCompleto.hidden = false;
       resultadoCompleto.className = "";
       resultadoCompleto.textContent = "Analizando los cuatro mercados…";
@@ -827,6 +857,7 @@
       const datos = Object.fromEntries(new FormData(formularioCompleto));
       const equipoLocal = String(datos.equipo_local || "").trim().replace(/\s+/g, " ");
       const equipoVisitante = String(datos.equipo_visitante || "").trim().replace(/\s+/g, " ");
+      const firmaEntrada = JSON.stringify({ ...datos, equipo_local: equipoLocal, equipo_visitante: equipoVisitante });
       if (!equipoLocal || !equipoVisitante) {
         resultadoCompleto.className = "error";
         resultadoCompleto.textContent = "Escribe los nombres de los dos equipos.";
@@ -854,11 +885,22 @@
           body: JSON.stringify(payload),
         });
         const analisisCompleto = await respuesta.json();
+        if (solicitudId !== solicitudCompletaActual) return;
         if (!respuesta.ok) {
           const detalle = Array.isArray(analisisCompleto.detail)
             ? analisisCompleto.detail.map((item) => item.msg).join("; ")
             : analisisCompleto.detail;
           throw new Error(detalle || "No se pudo completar el análisis.");
+        }
+        const firmaActual = JSON.stringify({
+          ...Object.fromEntries(new FormData(formularioCompleto)),
+          equipo_local: String(formularioCompleto.elements.equipo_local.value || "").trim().replace(/\s+/g, " "),
+          equipo_visitante: String(formularioCompleto.elements.equipo_visitante.value || "").trim().replace(/\s+/g, " "),
+        });
+        if (firmaActual !== firmaEntrada) {
+          resultadoCompleto.className = "error";
+          resultadoCompleto.textContent = "Los parámetros cambiaron durante el análisis. Vuelve a analizar para obtener resultados vigentes.";
+          return;
         }
 
         const resultados = analisisCompleto.mercados;
@@ -871,7 +913,7 @@
             <article class="fila-resultado ${positivo ? "fila-apuesta" : "fila-no-apuesta"}">
               <strong>${analisis.mercado} · ${analisis.opcion}</strong><br>
               ${positivo ? "✅ APOSTAR" : "⛔ NO APOSTAR"}<br>
-              Probabilidad estimada: ${(analisis.probabilidad * 100).toFixed(1)}% · Probabilidad implícita: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)} pp
+              Probabilidad estimada: ${(analisis.probabilidad * 100).toFixed(1)}% · Probabilidad implícita bruta: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge bruto: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)} pp · Valor calculado por el módulo: ${Number(analisis.valor).toFixed(1)}%
             </article>
           `;
         }).join("");
@@ -883,6 +925,7 @@
           <h2 id="resumen_partido"></h2>
           ${filas}
           <p class="resumen-completo">${resumen}</p>
+          <p class="nota-cuotas">${previewInfo ? "PREVIEW · Simulación manual con datos ingresados. " : "Simulación manual. "}La probabilidad implícita usa una sola cuota (1/cuota), sin quitar el margen completo del mercado. El veredicto usa el valor calculado por este módulo; el Edge bruto en pp no es ese umbral. Este análisis no se registra como evidencia prospectiva.</p>
         `;
         resultadoCompleto.querySelector("#resumen_partido").textContent =
           `Partido: ${analisisCompleto.local} vs. ${analisisCompleto.visitante}`;
@@ -891,18 +934,21 @@
         resultadoCompleto.className = "error";
         resultadoCompleto.textContent = `Error: ${error.message}. Intenta de nuevo.`;
       } finally {
-        botonCompleto.disabled = false;
+        if (solicitudId === solicitudCompletaActual) botonCompleto.disabled = false;
       }
     });
 
     formulario.addEventListener("submit", async (evento) => {
       evento.preventDefault();
+      const solicitudId = ++solicitudIndividualActual;
       resultado.hidden = false;
       resultado.className = "";
       resultado.textContent = "Analizando…";
       boton.disabled = true;
 
       const datos = Object.fromEntries(new FormData(formulario));
+      const firmaEntrada = JSON.stringify(datos);
+      analisisIndividualVigente = false;
       for (const campo of Object.keys(datos)) datos[campo] = Number(datos[campo]);
 
       try {
@@ -912,8 +958,15 @@
           body: JSON.stringify(datos),
         });
         const analisis = await respuesta.json();
+        if (solicitudId !== solicitudIndividualActual) return;
         if (!respuesta.ok) {
           throw new Error(analisis.detail || "No se pudo completar el análisis.");
+        }
+        if (JSON.stringify(Object.fromEntries(new FormData(formulario))) !== firmaEntrada) {
+          analisisIndividualVigente = false;
+          resultado.className = "error";
+          resultado.textContent = "Los parámetros cambiaron durante el análisis. Vuelve a analizar para obtener resultados vigentes.";
+          return;
         }
 
         const probabilidad = (analisis.probabilidad * 100).toFixed(2);
@@ -926,12 +979,14 @@
           <p><strong>Mercado evaluado:</strong> ${lineaMercado ? lineaMercado.opcion : ""}</p>
           <div class="metricas">
             <div><strong>Probabilidad estimada:</strong> ${probabilidad}%</div>
-            <div><strong>Probabilidad implícita:</strong> ${(implicita * 100).toFixed(2)}%</div>
-            <div><strong>Edge:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)} pp</div>
+            <div><strong>Probabilidad implícita bruta:</strong> ${(implicita * 100).toFixed(2)}%</div>
+            <div><strong>Edge bruto:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)} pp</div>
+            <div><strong>Valor calculado por el módulo:</strong> ${Number(analisis.valor).toFixed(2)}%</div>
           </div>
           <p class="recomendacion ${recomendacion === "NO HAY VALOR" ? "sin-valor" : "con-valor"}">
             ${recomendacion === "NO HAY VALOR" ? "⛔ NO APOSTAR" : "✅ APOSTAR"}
           </p>
+          <p class="nota-cuotas">${previewInfo ? "PREVIEW · Simulación manual con datos ingresados. " : "Simulación manual. "}La probabilidad implícita usa una sola cuota (1/cuota), sin quitar el margen completo del mercado. El veredicto usa el valor calculado por este módulo; el Edge bruto en pp no es ese umbral. Este análisis no se registra como evidencia prospectiva.</p>
         `;
         analisisIndividualVigente = true;
       } catch (error) {
@@ -939,7 +994,7 @@
         resultado.className = "error";
         resultado.textContent = `Error: ${error.message}. Intenta de nuevo.`;
       } finally {
-        boton.disabled = false;
+        if (solicitudId === solicitudIndividualActual) boton.disabled = false;
       }
     });
   </script>

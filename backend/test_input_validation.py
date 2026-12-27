@@ -207,6 +207,26 @@ class AnalysisValidationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(body["mercados"]), 4)
 
+    def test_combined_endpoint_is_memory_only_and_does_not_touch_provider_or_history(self):
+        from unittest.mock import patch
+        import api_quota
+
+        fail = AssertionError("El análisis manual intentó tocar un proveedor o el histórico")
+        with patch.object(api_quota, "reserve_api_request", side_effect=fail), \
+             patch.object(main, "buscar_resultado_por_ids", side_effect=fail), \
+             patch.object(main, "obtener_cuotas_fixture", side_effect=fail), \
+             patch.object(main, "read_history", side_effect=fail), \
+             patch.object(main, "write_history", side_effect=fail), \
+             patch.object(main, "_blob_configured", side_effect=fail):
+            status, body = asgi_post("/analizar-partido-completo", self.full_payload())
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["mercados"]), 4)
+
+        incomplete = self.full_payload()
+        del incomplete["cuota_over_8_5"]
+        status, _ = asgi_post("/analizar-partido-completo", incomplete)
+        self.assertEqual(status, 422)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

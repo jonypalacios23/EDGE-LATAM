@@ -1025,9 +1025,30 @@ def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
     picks = [pick for partido in partidos for pick in partido.get("picks_valor", []) if isinstance(pick, dict)]
     liquidados_verificados = [
         p for p in picks
-        if p.get("resultado_pick") in {"GANADO", "PERDIDO"} and not p.get("resultado_estimado")
+        if p.get("resultado_pick") in {"GANADO", "PERDIDO"}
+        and p.get("resultado_estimado") is False
+        and p.get("resultado_fuente") in {"API-Football", "API Football"}
     ]
     ganados = sum(1 for p in liquidados_verificados if p.get("resultado_pick") == "GANADO")
+    partidos_legacy = [p for p in partidos if p.get("clasificacion_observacion") == "legacy_historica"]
+    partidos_prospectivos = [p for p in partidos if p.get("clasificacion_observacion") == "prospectiva_verificable"]
+    partidos_sin_clasificar = [
+        p for p in partidos
+        if p.get("clasificacion_observacion") not in {"legacy_historica", "prospectiva_verificable"}
+    ]
+    picks_por_partido = [(partido, pick) for partido in partidos for pick in partido.get("picks_valor", []) if isinstance(pick, dict)]
+    picks_liquidados = [
+        (partido, pick) for partido, pick in picks_por_partido
+        if pick.get("resultado_pick") in {"GANADO", "PERDIDO"}
+    ]
+    picks_pendientes = sum(1 for _, pick in picks_por_partido if pick.get("resultado_pick") not in {"GANADO", "PERDIDO"})
+    picks_estimados = sum(1 for _, pick in picks_liquidados if pick.get("resultado_estimado") is True)
+    picks_no_verificados = len(picks_liquidados) - len(liquidados_verificados)
+    ids_picks_verificados = {id(pick) for pick in liquidados_verificados}
+    picks_legacy_confirmados = sum(
+        1 for partido, pick in picks_liquidados
+        if partido in partidos_legacy and id(pick) in ids_picks_verificados
+    )
     partidos_publicos = []
     for partido in partidos:
         publico = {clave: valor for clave, valor in partido.items() if clave not in {"predicciones", "odds"}}
@@ -1040,7 +1061,14 @@ def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
             "ganados": ganados,
             "perdidos": len(liquidados_verificados) - ganados,
             "porcentaje_acierto": round(100 * ganados / len(liquidados_verificados), 1) if liquidados_verificados else None,
-            "picks_estimados": sum(1 for p in picks if p.get("resultado_estimado") and p.get("resultado_pick") in {"GANADO", "PERDIDO"}),
+            "picks_estimados": picks_estimados,
+            "picks_pendientes": picks_pendientes,
+            "picks_liquidados_sin_verificacion_oficial": picks_no_verificados,
+            "partidos_legacy": len(partidos_legacy),
+            "partidos_prospectivos_clasificados": len(partidos_prospectivos),
+            "partidos_sin_clasificacion": len(partidos_sin_clasificar),
+            "picks_legacy_confirmados": picks_legacy_confirmados,
+            "nota": "Resultados globales descriptivos; incluyen filas legacy y no equivalen al rendimiento prospectivo. La evaluación prospectiva se presenta por separado en Control interno.",
         },
     }
 

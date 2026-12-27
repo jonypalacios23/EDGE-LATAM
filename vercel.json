@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.py": {
-      "includeFiles": "{backend/preview_dataset.json,frontend/*.html}"
+      "includeFiles": "{backend/preview_dataset.json,backend/preview_dataset_1.0.0.json,frontend/*.html}"
     }
   },
   "rewrites": [
