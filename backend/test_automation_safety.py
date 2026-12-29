@@ -59,9 +59,12 @@ def test_blob_ausente_es_lectura_sin_bootstrap():
     assert etag is None
     assert fake.put_calls == []
     with patch.object(historico_storage, "_blob_configured", return_value=True), \
-         patch.object(historico_storage, "_blob_client", return_value=fake):
+         patch.object(historico_storage, "write_blob_conditionally", return_value=True) as write:
         historico_storage.write_history({"partidos": [{"fixture_id": 77}]}, expected_etag=None)
-    assert fake.put_calls[-1][2]["allow_overwrite"] is False
+    write.assert_called_once()
+    assert write.call_args.args[0] == historico_storage.BLOB_PATH
+    assert write.call_args.args[2] is None
+    assert fake.put_calls == []
 
 
 def test_error_lectura_impide_cualquier_escritura():
@@ -274,28 +277,130 @@ def test_proveedor_503_timeout_conexion_perdida_y_configuracion():
 
 
 def test_error_persistencia_blob_se_propaga_y_conflicto_se_distingue():
-    class _BlobBroken(_FakeBlob):
-        def __init__(self, error):
-            super().__init__()
-            self.error = error
-
-        def put_blob(self, path, body, **kwargs):
-            raise self.error
-
-    class _StatusError(Exception):
-        status_code = 412
-
-    for exception, expected in ((OSError("disk"), "STORAGE_WRITE_FAILED"),
-                                (_StatusError("etag"), "STORAGE_ETAG_CONFLICT")):
-        fake = _BlobBroken(exception)
+    cases = ((historico_storage.HistoryWriteError("disk"), "STORAGE_WRITE_FAILED"),
+             (False, "STORAGE_ETAG_CONFLICT"))
+    for result, expected in cases:
         with patch.object(historico_storage, "_blob_configured", return_value=True), \
-             patch.object(historico_storage, "_blob_client", return_value=fake):
+             patch.object(historico_storage, "write_blob_conditionally", return_value=result if result is False else None, \
+                          side_effect=None if result is False else result):
             try:
                 historico_storage.write_history({"partidos": []}, expected_etag="etag-1")
             except Exception as error:
                 assert getattr(error, "code", None) == expected
             else:
                 raise AssertionError("Se esperaba error de persistencia")
+
+
+def test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo():
+    class _Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    captured = []
+
+    class _Opener:
+        def open(self, request, timeout):
+            captured.append((request, timeout))
+            return _Response()
+
+    handlers = []
+
+    def _build_opener(*extra_handlers):
+        handlers.extend(extra_handlers)
+        return _Opener()
+
+    with patch.dict(os.environ, {
+        "VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_URL": "attacker.example",
+        "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", side_effect=_build_opener):
+        assert historico_storage.write_blob_conditionally(
+            historico_storage.BLOB_PATH, b'{"partidos":[]}', '"etag-1"'
+        ) is True
+
+    request, timeout = captured[0]
+    assert request.full_url == historico_storage.INTERNAL_BLOB_BRIDGE_URL
+    assert request.full_url == "https://edge-latam.vercel.app/api/blob-write"
+    assert request.get_method() == "POST"
+    assert request.data == b'{"partidos":[]}'
+    assert request.get_header("Authorization") == "Bearer internal-test-secret"
+    assert request.get_header("If-match") == '"etag-1"'
+    assert request.get_header("X-edge-blob-path") == historico_storage.BLOB_PATH
+    assert timeout == 12
+    assert len(handlers) == 1
+    assert isinstance(handlers[0], historico_storage._RejectRedirects)
+    assert handlers[0].redirect_request(request, None, 307, "redirect", {}, "https://attacker.example/") is None
+
+
+def test_adaptador_condicional_exige_entorno_production_antes_de_abrir_conexion():
+    for environment in ("preview", "development", ""):
+        with patch.dict(os.environ, {
+            "VERCEL": "1", "VERCEL_ENV": environment, "CRON_SECRET": "internal-test-secret",
+        }, clear=False), patch.object(historico_storage.urllib.request, "build_opener") as build_opener:
+            try:
+                historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", None)
+            except historico_storage.HistoryStorageError:
+                pass
+            else:
+                raise AssertionError("Solo VERCEL_ENV=production puede alcanzar el adaptador")
+        build_opener.assert_not_called()
+
+
+def test_adaptador_condicional_no_sigue_redirecciones():
+    error = HTTPError(historico_storage.INTERNAL_BLOB_BRIDGE_URL, 307, "redirect", {}, None)
+
+    class _RedirectOpener:
+        def __init__(self):
+            self.calls = 0
+
+        def open(self, request, timeout):
+            self.calls += 1
+            raise error
+
+    opener = _RedirectOpener()
+    with patch.dict(os.environ, {
+        "VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", return_value=opener):
+        try:
+            historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", '"etag-1"')
+        except historico_storage.HistoryWriteError:
+            pass
+        else:
+            raise AssertionError("La redirección debe rechazarse")
+    assert opener.calls == 1
+
+
+def test_adaptador_condicional_preview_bloqueado_con_vercel_url_ajeno():
+    with patch.dict(os.environ, {
+        "VERCEL": "1", "VERCEL_ENV": "preview", "VERCEL_URL": "attacker.example",
+        "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener") as build_opener:
+        try:
+            historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", None)
+        except historico_storage.PreviewStorageAccessError:
+            pass
+        else:
+            raise AssertionError("Preview no debe alcanzar el adaptador")
+    build_opener.assert_not_called()
+
+
+def test_adaptador_condicional_mapea_412_a_conflicto_sin_reintento():
+    error = HTTPError(historico_storage.INTERNAL_BLOB_BRIDGE_URL, 412, "conflict", {}, None)
+
+    class _ConflictOpener:
+        def open(self, request, timeout):
+            raise error
+
+    with patch.dict(os.environ, {
+        "VERCEL": "1", "VERCEL_ENV": "production",
+        "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", return_value=_ConflictOpener()) as build_opener:
+        assert historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", '"old"') is False
+    build_opener.assert_called_once()
 
 
 def test_evaluacion_independiente_puede_usar_historial_existente():
@@ -351,6 +456,11 @@ def ejecutar():
         test_proveedor_403_y_429_clasificados_sin_cuerpo_o_secreto,
         test_proveedor_503_timeout_conexion_perdida_y_configuracion,
         test_error_persistencia_blob_se_propaga_y_conflicto_se_distingue,
+        test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo,
+        test_adaptador_condicional_exige_entorno_production_antes_de_abrir_conexion,
+        test_adaptador_condicional_no_sigue_redirecciones,
+        test_adaptador_condicional_preview_bloqueado_con_vercel_url_ajeno,
+        test_adaptador_condicional_mapea_412_a_conflicto_sin_reintento,
         test_evaluacion_independiente_puede_usar_historial_existente,
         test_actualizacion_programada_no_crea_snapshots,
         test_workflow_tiene_jobs_independientes_y_no_se_activa_en_pr,
