@@ -250,25 +250,13 @@ def _write_blob(blob: object, state: Dict[str, object], etag: Optional[str]) -> 
             "La coordinación de cuota está deshabilitada en Preview", retryable=False,
         )
     data = json.dumps(state, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    kwargs = {
-        "access": "private",
-        "content_type": "application/json; charset=utf-8",
-        "allow_overwrite": bool(etag),
-        "cache_control_max_age": 0,
-    }
-    if etag:
-        kwargs["if_match"] = etag
     try:
-        blob.put_blob(QUOTA_BLOB_PATH, data, **kwargs)
-        return True
+        if __package__:
+            from .historico_storage import write_blob_conditionally
+        else:
+            from historico_storage import write_blob_conditionally
+        return write_blob_conditionally(QUOTA_BLOB_PATH, data, etag)
     except Exception as error:
-        response = getattr(error, "response", None)
-        status = (
-            getattr(error, "status_code", None) or getattr(error, "status", None)
-            or getattr(response, "status_code", None) or getattr(response, "status", None)
-        )
-        if status in {409, 412} or "conflict" in type(error).__name__.casefold() or "precondition" in type(error).__name__.casefold():
-            return False
         raise OperationalError(
             "api_quota", "API_QUOTA_STATE_WRITE_FAILED",
             "No se pudo guardar el contador compartido de cuota", retryable=True,

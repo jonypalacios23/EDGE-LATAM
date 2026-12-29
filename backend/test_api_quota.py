@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api_quota
+import historico_storage
 from operation_errors import OperationalError
 
 
@@ -67,15 +68,11 @@ def test_cabeceras_del_proveedor_ajustan_limite_y_429_activa_cooldown():
 
 
 def test_conflicto_etag_relee_estado_compartido_y_preserva_reservas():
-    class _Conflict(Exception):
-        status_code = 412
-
     class _FakeBlob:
         BlobNotFoundError = FileNotFoundError
 
         def __init__(self):
             self.reads = 0
-            self.writes = []
 
         def get_blob(self, path, access="private"):
             self.reads += 1
@@ -89,22 +86,28 @@ def test_conflicto_etag_relee_estado_compartido_y_preserva_reservas():
                                  "minute_reserved": 1, "process_counts": {"update": 1}, "alerts_sent": []}, "etag-2"
             return SimpleNamespace(body=json.dumps(payload).encode(), metadata=SimpleNamespace(etag=etag))
 
-        def put_blob(self, path, body, **kwargs):
-            self.writes.append((json.loads(body.decode()), kwargs))
-            if len(self.writes) == 1:
-                raise _Conflict("concurrent write")
-
     fake = _FakeBlob()
+    write_etags = []
+    write_payloads = []
+
+    def _write(pathname, body, etag):
+        write_etags.append(etag)
+        write_payloads.append(json.loads(body.decode()))
+        return len(write_etags) > 1
+
     with patch.object(api_quota, "_blob_parts", return_value=(object(), fake)), \
+         patch.object(historico_storage, "write_blob_conditionally", side_effect=_write), \
          patch.object(api_quota, "_print_alerts"), \
          patch.dict(os.environ, {"API_FOOTBALL_DAILY_LIMIT": "7500", "API_FOOTBALL_MINUTE_LIMIT": "300"}):
         api_quota.reserve_api_request("capture")
-    assert len(fake.writes) == 2
-    final = fake.writes[-1][0]
+    assert write_etags == ["etag-1", "etag-2"]
+    # The retry read the concurrent reservation before the second conditional
+    # write. No Python put_blob(if_match=...) call is involved.
+    final = write_payloads[-1]
     assert final["daily_reserved"] == 2
     assert final["minute_reserved"] == 2
     assert final["process_counts"] == {"capture": 1, "update": 1}
-    assert fake.writes[-1][1]["if_match"] == "etag-2"
+    assert "if_match" not in final
 
 
 def test_produccion_sin_blob_compartido_falla_cerrada():

@@ -1,4 +1,4 @@
-fastapi
-uvicorn
-python-multipart
-vercel-blob>=0.5.0; python_version >= "3.10"
+fastapi==0.128.8
+uvicorn==0.39.0
+python-multipart==0.0.20
+vercel-blob==0.6.6; python_version >= "3.11"
