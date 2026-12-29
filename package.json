@@ -6,7 +6,7 @@
   },
   "packageManager": "npm@10.8.2",
   "dependencies": {
-    "@vercel/blob": "2.9.0"
+    "@vercel/blob": "2.4.0"
   },
   "scripts": {
     "test:blob": "node --test backend/test_blob_write_handler.cjs api/blob-write-sdk-compat.test.cjs"
