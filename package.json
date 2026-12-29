@@ -9,6 +9,6 @@
     "@vercel/blob": "2.4.0"
   },
   "scripts": {
-    "test:blob": "node --test backend/test_blob_write_handler.cjs api/blob-write-sdk-compat.test.cjs"
+    "test:blob": "node --test backend/test_blob_write_handler.cjs backend/test_blob_write_sdk_compat.cjs"
   }
 }

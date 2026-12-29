@@ -303,19 +303,27 @@ def test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo()
 
     captured = []
 
-    def _urlopen(request, timeout):
-        captured.append((request, timeout))
-        return _Response()
+    class _Opener:
+        def open(self, request, timeout):
+            captured.append((request, timeout))
+            return _Response()
+
+    handlers = []
+
+    def _build_opener(*extra_handlers):
+        handlers.extend(extra_handlers)
+        return _Opener()
 
     with patch.dict(os.environ, {
-        "VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_URL": "edge-latam.vercel.app",
+        "VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_URL": "attacker.example",
         "CRON_SECRET": "internal-test-secret",
-    }, clear=False), patch.object(historico_storage.urllib.request, "urlopen", side_effect=_urlopen):
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", side_effect=_build_opener):
         assert historico_storage.write_blob_conditionally(
             historico_storage.BLOB_PATH, b'{"partidos":[]}', '"etag-1"'
         ) is True
 
     request, timeout = captured[0]
+    assert request.full_url == historico_storage.INTERNAL_BLOB_BRIDGE_URL
     assert request.full_url == "https://edge-latam.vercel.app/api/blob-write"
     assert request.get_method() == "POST"
     assert request.data == b'{"partidos":[]}'
@@ -323,30 +331,76 @@ def test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo()
     assert request.get_header("If-match") == '"etag-1"'
     assert request.get_header("X-edge-blob-path") == historico_storage.BLOB_PATH
     assert timeout == 12
+    assert len(handlers) == 1
+    assert isinstance(handlers[0], historico_storage._RejectRedirects)
+    assert handlers[0].redirect_request(request, None, 307, "redirect", {}, "https://attacker.example/") is None
 
 
-def test_adaptador_condicional_no_envia_secreto_a_host_ajeno_y_falla_cerrado():
+def test_adaptador_condicional_exige_entorno_production_antes_de_abrir_conexion():
+    for environment in ("preview", "development", ""):
+        with patch.dict(os.environ, {
+            "VERCEL": "1", "VERCEL_ENV": environment, "CRON_SECRET": "internal-test-secret",
+        }, clear=False), patch.object(historico_storage.urllib.request, "build_opener") as build_opener:
+            try:
+                historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", None)
+            except historico_storage.HistoryStorageError:
+                pass
+            else:
+                raise AssertionError("Solo VERCEL_ENV=production puede alcanzar el adaptador")
+        build_opener.assert_not_called()
+
+
+def test_adaptador_condicional_no_sigue_redirecciones():
+    error = HTTPError(historico_storage.INTERNAL_BLOB_BRIDGE_URL, 307, "redirect", {}, None)
+
+    class _RedirectOpener:
+        def __init__(self):
+            self.calls = 0
+
+        def open(self, request, timeout):
+            self.calls += 1
+            raise error
+
+    opener = _RedirectOpener()
     with patch.dict(os.environ, {
-        "VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_URL": "attacker.example",
-        "CRON_SECRET": "internal-test-secret",
-    }, clear=False), patch.object(historico_storage.urllib.request, "urlopen") as urlopen:
+        "VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", return_value=opener):
         try:
-            historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", None)
-        except historico_storage.HistoryConfigurationError:
+            historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", '"etag-1"')
+        except historico_storage.HistoryWriteError:
             pass
         else:
-            raise AssertionError("El host de retorno debe quedar limitado a Vercel HTTPS")
-    urlopen.assert_not_called()
+            raise AssertionError("La redirección debe rechazarse")
+    assert opener.calls == 1
+
+
+def test_adaptador_condicional_preview_bloqueado_con_vercel_url_ajeno():
+    with patch.dict(os.environ, {
+        "VERCEL": "1", "VERCEL_ENV": "preview", "VERCEL_URL": "attacker.example",
+        "CRON_SECRET": "internal-test-secret",
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener") as build_opener:
+        try:
+            historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", None)
+        except historico_storage.PreviewStorageAccessError:
+            pass
+        else:
+            raise AssertionError("Preview no debe alcanzar el adaptador")
+    build_opener.assert_not_called()
 
 
 def test_adaptador_condicional_mapea_412_a_conflicto_sin_reintento():
-    error = HTTPError("https://edge-latam.vercel.app/api/blob-write", 412, "conflict", {}, None)
+    error = HTTPError(historico_storage.INTERNAL_BLOB_BRIDGE_URL, 412, "conflict", {}, None)
+
+    class _ConflictOpener:
+        def open(self, request, timeout):
+            raise error
+
     with patch.dict(os.environ, {
-        "VERCEL": "1", "VERCEL_ENV": "production", "VERCEL_URL": "edge-latam.vercel.app",
+        "VERCEL": "1", "VERCEL_ENV": "production",
         "CRON_SECRET": "internal-test-secret",
-    }, clear=False), patch.object(historico_storage.urllib.request, "urlopen", side_effect=error) as urlopen:
+    }, clear=False), patch.object(historico_storage.urllib.request, "build_opener", return_value=_ConflictOpener()) as build_opener:
         assert historico_storage.write_blob_conditionally(historico_storage.BLOB_PATH, b"{}", '"old"') is False
-    urlopen.assert_called_once()
+    build_opener.assert_called_once()
 
 
 def test_evaluacion_independiente_puede_usar_historial_existente():
@@ -403,7 +457,9 @@ def ejecutar():
         test_proveedor_503_timeout_conexion_perdida_y_configuracion,
         test_error_persistencia_blob_se_propaga_y_conflicto_se_distingue,
         test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo,
-        test_adaptador_condicional_no_envia_secreto_a_host_ajeno_y_falla_cerrado,
+        test_adaptador_condicional_exige_entorno_production_antes_de_abrir_conexion,
+        test_adaptador_condicional_no_sigue_redirecciones,
+        test_adaptador_condicional_preview_bloqueado_con_vercel_url_ajeno,
         test_adaptador_condicional_mapea_412_a_conflicto_sin_reintento,
         test_evaluacion_independiente_puede_usar_historial_existente,
         test_actualizacion_programada_no_crea_snapshots,

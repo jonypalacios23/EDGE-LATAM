@@ -5,7 +5,6 @@ import os
 import threading
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -17,7 +16,15 @@ else:
 
 ROOT = Path(__file__).resolve().parent
 BLOB_PATH = "edge-latam/historico_partidos.json"
+INTERNAL_BLOB_BRIDGE_URL = "https://edge-latam.vercel.app/api/blob-write"
 _LOCK = threading.RLock()
+
+
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    """Do not forward the internal CRON bearer token to a redirect target."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
 
 
 class HistoryStorageError(RuntimeError):
@@ -107,19 +114,18 @@ def write_blob_conditionally(pathname: str, data: bytes, expected_etag: Optional
     and requires CRON_SECRET, so no browser-facing credential is introduced.
     A missing ETag remains create-only in the adapter.
     """
+    vercel_environment = os.environ.get("VERCEL_ENV", "")
+    if vercel_environment != "production":
+        if is_vercel_preview():
+            raise PreviewStorageAccessError("Preview no puede escribir almacenamiento")
+        raise HistoryConfigurationError("El adaptador de Blob solo está disponible en producción")
     if is_vercel_preview():
         raise PreviewStorageAccessError("Preview no puede escribir almacenamiento")
     if pathname not in {BLOB_PATH, "edge-latam/api_quota_state.json"}:
         raise HistoryConfigurationError("Ruta de Blob no autorizada")
-    deployment_host = os.environ.get("VERCEL_URL", "").strip()
     cron_secret = os.environ.get("CRON_SECRET", "")
-    if os.environ.get("VERCEL", "").casefold() != "1" or not deployment_host or not cron_secret:
+    if os.environ.get("VERCEL", "").casefold() != "1" or not cron_secret:
         raise HistoryConfigurationError("No está disponible el adaptador condicional de Blob")
-    parsed_host = urlsplit(deployment_host if "://" in deployment_host else "https://" + deployment_host)
-    hostname = (parsed_host.hostname or "").casefold()
-    if parsed_host.scheme != "https" or not hostname.endswith(".vercel.app") or parsed_host.path not in {"", "/"}:
-        raise HistoryConfigurationError("El adaptador condicional requiere HTTPS")
-    url = "https://{}{}".format(parsed_host.netloc, "/api/blob-write")
     headers = {
         "Authorization": "Bearer " + cron_secret,
         "Content-Type": "application/octet-stream",
@@ -127,9 +133,10 @@ def write_blob_conditionally(pathname: str, data: bytes, expected_etag: Optional
     }
     if expected_etag:
         headers["If-Match"] = expected_etag
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    request = urllib.request.Request(INTERNAL_BLOB_BRIDGE_URL, data=data, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=12) as response:
+        opener = urllib.request.build_opener(_RejectRedirects())
+        with opener.open(request, timeout=12) as response:
             if response.status not in {200, 201, 204}:
                 raise HistoryWriteError("El adaptador condicional de Blob rechazó la escritura")
             return True
