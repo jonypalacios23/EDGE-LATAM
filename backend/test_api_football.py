@@ -32,7 +32,7 @@ def probar_suma_estadisticas_por_equipo():
     ]
     assert _sum_stat(response, "Corner Kicks") == 6
     assert _sum_stat(response, "Yellow Cards") == 5
-    assert _sum_stat(response, "Red Cards", none_is_zero=True) == 1
+    assert _sum_stat(response, "Red Cards") is None
 
 
 def probar_no_hay_total_si_statistics_vacio():
@@ -75,6 +75,7 @@ def probar_fixture_y_coincidencia():
         result = _fixture_to_result(fixture)
     assert result and result["estado"] == "finalizado", result
     assert result["fixture_id"] == 12345
+    assert datetime.fromisoformat(result["consultado_en"]).utcoffset() == timedelta(0)
     assert buscar_resultado_por_ids(1111, 1120, [result]) == result
     assert buscar_resultado_por_ids(1111, 1460, [result]) is None
 

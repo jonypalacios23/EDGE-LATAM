@@ -83,6 +83,28 @@ def test_snapshot_probabilistico_se_conserva_sin_cuota_real():
     assert mercado["comparacion_economica"] == "NO_EVALUABLE"
 
 
+def test_snapshot_conserva_probabilidad_no_vig_1x_sin_declarar_evaluabilidad_economica():
+    partido = _partido_fixture("PENDIENTE")
+    partido["picks_valor"] = [{
+        "tipo": "doble_oportunidad_1x", "linea": None,
+        "probabilidad_base": .72, "probabilidad_real": .72,
+        "cuota": 1.30, "tiene_valor": False,
+        "comparacion_economica": "NO_EVALUABLE", "cuota_estimada": False,
+    }]
+    partido["odds"] = {"doble_oportunidad_1x": {
+        "over": 1.30, "probabilidad_sin_margen": .69,
+        "source": "Bookkeeper", "bookmaker_id": 7,
+        "capturada_en": datetime.now(timezone.utc).isoformat(),
+        "mercado_id": "doble_oportunidad_1x", "periodo": None,
+        "reglas_liquidacion_verificadas": False,
+    }}
+    snapshot = crear_snapshot(partido)
+    market = snapshot["mercados"][0]
+    assert market["probabilidad_mercado_sin_margen"] == .69
+    assert market["cuotas_reales_pareadas"] is False
+    assert market["comparacion_economica"] == "NO_EVALUABLE"
+
+
 def test_metricas_decision_excluyen_estimados_y_son_por_mercado():
     ganado = _partido_fixture("GANADO", recomendacion=True)
     perdido = _partido_fixture("PERDIDO", recomendacion=False)

@@ -75,6 +75,16 @@ def crear_snapshot(
                 prob_mercado_num = None
         except (TypeError, ValueError):
             prob_mercado_num = None
+        # Some 1X snapshots expose a no-vig probability derived from the three
+        # 1X2 outcomes. Preserve it as market reference, but do not mark the
+        # economic comparison evaluable without exact market/period/rule proof.
+        if prob_mercado_num is None:
+            try:
+                fair_probability = float(cuota_raw.get("probabilidad_sin_margen"))
+                if 0 < fair_probability < 1:
+                    prob_mercado_num = fair_probability
+            except (TypeError, ValueError):
+                pass
         cuota_real_pareada = (
             cuota_num is not None and cuota_num > 1
             and prob_mercado_num is not None and 0 < prob_mercado_num < 1
@@ -112,6 +122,37 @@ def crear_snapshot(
             "motivo_no_evaluable": None if cuota_real_pareada else (pick.get("motivo_no_evaluable") or "Faltan datos verificables de cuota pareada y mercado exacto."),
         })
     mercados.sort(key=lambda mercado: mercado["tipo"])
+    modelos_sombra = []
+    for modelo in partido.get("modelos_sombra", []) if isinstance(partido.get("modelos_sombra"), list) else []:
+        if not isinstance(modelo, dict) or modelo.get("shadow_only") is not True:
+            continue
+        if str(modelo.get("market")) != "goles_over_2_5":
+            continue
+        try:
+            linea_sombra = float(modelo.get("line"))
+            probabilidad_sombra = float(modelo.get("probability"))
+        except (TypeError, ValueError):
+            continue
+        if abs(linea_sombra - 2.5) > 1e-9 or not 0 < probabilidad_sombra < 1:
+            continue
+        modelos_sombra.append({
+            "model_id": str(modelo.get("model_id") or ""),
+            "model_version": str(modelo.get("model_version") or ""),
+            "market": "goles_over_2_5",
+            "line": 2.5,
+            "probability": probabilidad_sombra,
+            "lambda_home": modelo.get("lambda_home"),
+            "lambda_away": modelo.get("lambda_away"),
+            "half_life_days": modelo.get("half_life_days"),
+            "prior_strength": modelo.get("prior_strength"),
+            "league_history_n": modelo.get("league_history_n"),
+            "home_venue_history_n": modelo.get("home_venue_history_n"),
+            "away_venue_history_n": modelo.get("away_venue_history_n"),
+            "latest_training_kickoff_utc": modelo.get("latest_training_kickoff_utc"),
+            "cutoff_utc": modelo.get("cutoff_utc"),
+            "shadow_only": True,
+        })
+    modelos_sombra.sort(key=lambda model: (model["model_id"], model["model_version"]))
     version = str(partido.get("modelo_version") or MODELO_VERSION)
     fuente = {
         "fixture_id": partido.get("fixture_id"),
@@ -120,6 +161,7 @@ def crear_snapshot(
         "pre_partido": pre_partido,
         "tipo_captura": tipo_captura,
         "mercados": mercados,
+        "modelos_sombra": modelos_sombra,
     }
     serializado = json.dumps(fuente, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     huella = hashlib.sha256(serializado.encode("utf-8")).hexdigest()
@@ -134,6 +176,7 @@ def crear_snapshot(
         "tipo_captura": tipo_captura,
         "minutos_antes_inicio": round(minutos_antes_inicio, 1) if minutos_antes_inicio is not None else None,
         "mercados": mercados,
+        "modelos_sombra": modelos_sombra,
     }
 
 
@@ -176,6 +219,13 @@ def _log_loss(pares: List[Tuple[float, int]]) -> Optional[float]:
         + (1 - acierto) * math.log(min(1 - epsilon, max(epsilon, 1 - probabilidad)))
         for probabilidad, acierto in pares
     ) / len(pares)
+
+
+def _misma_linea(a: object, b: object) -> bool:
+    try:
+        return abs(float(a) - float(b)) <= 1e-9
+    except (TypeError, ValueError):
+        return False
 
 
 def _intervalo_bloques_99(diferencias: List[float], fechas: Optional[List[Optional[str]]], semilla: int):
@@ -353,6 +403,7 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
     """Evaluate immutable pre-match snapshots against official results only."""
     rows = partidos if isinstance(partidos, list) else []
     grupos: Dict[Tuple[str, str, str], Dict[str, object]] = {}
+    grupos_sombra: Dict[Tuple[str, str, str, str], Dict[str, object]] = {}
     ahora = datetime.now(timezone.utc)
     clasificacion = {
         "partidos_analizados": len({str(p.get("fixture_id") or id(p)) for p in rows if isinstance(p, dict)}),
@@ -557,6 +608,51 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
                 recomendada = snap.get("recomendacion") == "APUESTA"
                 retorno = cuota - 1.0 if acierto else -1.0
                 grupo["decisiones"].append((recomendada, acierto, retorno))
+        # Experimental shadow probabilities are evaluated in a separate bucket.
+        # They never enter V1 signal counts, calibration, or economic metrics.
+        snapshots_sombra = [snap for snap in historico if isinstance(snap, dict) and _snapshot_temporalmente_valido(snap, partido)]
+        snapshots_sombra.sort(key=lambda snap: str(snap.get("capturado_en") or ""))
+        cierres_sombra = [snap for snap in snapshots_sombra if snap.get("tipo_captura") == "cierre_prepartido_15m"]
+        snapshot_sombra = cierres_sombra[-1] if cierres_sombra else (snapshots_sombra[-1] if snapshots_sombra else None)
+        if snapshot_sombra:
+            sombra_outcome = resultados.get("goles_over_2_5")
+            for sombra in snapshot_sombra.get("modelos_sombra", []) if isinstance(snapshot_sombra.get("modelos_sombra"), list) else []:
+                if not isinstance(sombra, dict) or sombra.get("shadow_only") is not True:
+                    continue
+                if sombra.get("market") != "goles_over_2_5" or not _misma_linea(sombra.get("line"), 2.5):
+                    continue
+                try:
+                    p_sombra = float(sombra.get("probability"))
+                except (TypeError, ValueError):
+                    continue
+                if not 0 < p_sombra < 1 or not sombra.get("model_id") or not sombra.get("model_version"):
+                    continue
+                clave_sombra = (clave_liga, str(sombra["model_id"]), str(sombra["model_version"]), str(snapshot_sombra.get("integridad_version") or "sin_version_integridad"))
+                grupo_sombra = grupos_sombra.setdefault(clave_sombra, {
+                    "liga": liga,
+                    "league_id": int(liga_id) if liga_id.isdigit() else None,
+                    "pais": str(partido.get("pais") or ""),
+                    "model_id": str(sombra["model_id"]),
+                    "model_version": str(sombra["model_version"]),
+                    "mercado": "goles_over_2_5",
+                    "linea": 2.5,
+                    "integridad_version": str(snapshot_sombra.get("integridad_version") or "sin_version_integridad"),
+                    "predicciones_capturadas": 0,
+                    "predicciones_temporalmente_validas": 0,
+                    "resultados_oficiales_evaluables": 0,
+                    "resultados_pendientes": 0,
+                    "pares": [],
+                    "capturas_cierre_prepartido": 0,
+                })
+                grupo_sombra["predicciones_capturadas"] += 1
+                grupo_sombra["predicciones_temporalmente_validas"] += 1
+                if snapshot_sombra.get("tipo_captura") == "cierre_prepartido_15m":
+                    grupo_sombra["capturas_cierre_prepartido"] += 1
+                if sombra_outcome is None:
+                    grupo_sombra["resultados_pendientes"] += 1
+                else:
+                    grupo_sombra["resultados_oficiales_evaluables"] += 1
+                    grupo_sombra["pares"].append((p_sombra, int(sombra_outcome.get("resultado_pick") == "GANADO")))
     salida = []
     for grupo in grupos.values():
         forecast = grupo.pop("pronosticos_validacion")
@@ -588,6 +684,20 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
         grupo["es_suficiente_para_declarar_edge"] = False
         salida.append(grupo)
     salida.sort(key=lambda item: (item["liga"].casefold(), item["mercado"]))
+    salida_sombra = []
+    for grupo_sombra in grupos_sombra.values():
+        pares = grupo_sombra.pop("pares")
+        grupo_sombra["brier_shadow"] = _brier(pares)
+        grupo_sombra["log_loss_shadow"] = _log_loss(pares)
+        grupo_sombra["sesgo_probabilidad_menos_frecuencia"] = (
+            sum(probabilidad for probabilidad, _ in pares) / len(pares)
+            - sum(resultado for _, resultado in pares) / len(pares)
+            if pares else None
+        )
+        grupo_sombra["estado"] = "RECOPILANDO" if len(pares) < MIN_MUESTRA_CONTEO else "EVALUACION_SOMBRA_RETROSPECTIVA"
+        grupo_sombra["nota"] = "Candidato experimental separado de V1; no emite señales ni se usa para calibración o valor económico."
+        salida_sombra.append(grupo_sombra)
+    salida_sombra.sort(key=lambda item: (item["liga"].casefold(), item["model_id"]))
     return {
         "generado_en": ahora.isoformat(),
         "politica": {
@@ -600,4 +710,5 @@ def resumir_evidencia(partidos: object) -> Dict[str, object]:
         },
         "clasificacion_observaciones": clasificacion,
         "mercados": salida,
+        "modelos_sombra": salida_sombra,
     }

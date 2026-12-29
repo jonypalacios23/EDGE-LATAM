@@ -31,6 +31,7 @@ if __package__:
     from .calibracion import metricas_calibracion
     from .calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from .evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
+    from .modelo_sombra_goles import calcular_sombra_goles
     from .api_football import (
         api_process,
         buscar_resultado_por_ids,
@@ -57,6 +58,7 @@ else:
     from calibracion import metricas_calibracion
     from calidad_ligas import liga_elegible, resumir_cobertura_ligas
     from evaluacion import MODELO_VERSION, crear_snapshot, resumir_evidencia
+    from modelo_sombra_goles import calcular_sombra_goles
     from api_football import (
         api_process,
         buscar_resultado_por_ids,
@@ -320,7 +322,7 @@ def _clave_partido(partido: Dict[str, object]) -> str:
 
 _SNAPSHOT_IMMUTABLE_FIELDS = (
     "snapshot_id", "prediccion_id", "fixture_id", "modelo_version", "integridad_version",
-    "pre_partido", "tipo_captura", "mercados",
+    "pre_partido", "tipo_captura", "mercados", "modelos_sombra",
 )
 
 
@@ -973,6 +975,9 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             )
             if not elegible and not partido.get("es_finalizado"):
                 partido["mensaje"] = "Liga en validación: cobertura insuficiente de estadísticas finales confirmadas"
+            if partido.get("captura_habilitada"):
+                sombra = calcular_sombra_goles(partido, historial_calibracion.get("partidos", []))
+                partido["modelos_sombra"] = [sombra] if sombra else []
         _guardar_historico(partidos)
         partidos_publicos = [
             partido for partido in partidos
@@ -983,6 +988,7 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             partido.pop("captura_cierre_prepartido", None)
             partido.pop("minutos_antes_inicio_captura", None)
             partido.pop("liga_elegible_datos_reales", None)
+            partido.pop("modelos_sombra", None)
         datos["partidos"] = partidos_publicos
         datos["picks_valor"] = [
             pick
@@ -1156,6 +1162,9 @@ def capturar_sugerencias_prepartido(
     if candidatos:
         try:
             seleccionar_picks_dia(candidatos, archivados)
+            for partido in candidatos:
+                sombra = calcular_sombra_goles(partido, archivados)
+                partido["modelos_sombra"] = [sombra] if sombra else []
             _guardar_historico(candidatos)
         except Exception as error:
             raise _cron_http_error(error, request_id, "CAPTURE_PERSISTENCE_FAILED") from error

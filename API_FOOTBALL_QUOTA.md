@@ -47,9 +47,11 @@ Las cabeceras solo se conocen después de una respuesta. El contador coordina la
 - El workflow conserva schedule cada 15 minutos y push a `main`, pero cada job exige `vars.EDGE_AUTOMATIONS_ENABLED == 'true'`. Si esa variable falta, los jobs se omiten.
 - La ejecución manual también exige seleccionar `authorize_production=true`; el valor inicial es `false` y la variable de activación debe ser `true`.
 - No hay `pull_request` ni push de ramas feature en el workflow.
-- `vercel.json` no declara Vercel Cron. Un Preview puede desplegarse si así está configurada la integración Git de Vercel, pero las solicitudes API-Football desde Preview quedan bloqueadas por defecto. Se necesitaría `API_AUTOMATIONS_PREVIEW_ENABLED=true` para habilitarlas expresamente.
+- `vercel.json` no declara Vercel Cron. Un Preview puede desplegarse si así está configurada la integración Git de Vercel. El código bloquea las solicitudes API-Football en Preview antes de leer la clave, reservar cuota o llamar a la red; `API_AUTOMATIONS_PREVIEW_ENABLED` no anula el bloqueo. Preview tampoco puede inicializar clientes Blob.
 - Antes de autorizar producción, verificar que `EDGE_AUTOMATIONS_ENABLED` no esté ya en `true`, revisar `EDGE_BASE_URL`, confirmar Blob compartido y comprobar el nuevo ledger. No se modificaron variables remotas como parte de esta intervención.
 
 ## Validación local
 
 `python3 backend/test_api_quota.py` simula límites y cabeceras, los umbrales, 429, conflicto ETag, falta de Blob en Vercel y bloqueo Preview. Los tests no llaman API-Football ni escriben Blob real.
+
+La liquidación de tarjetas puede hacer una consulta adicional y condicional a `fixtures/players` para partidos finalizados cuando estadísticas agregadas/eventos no resuelven amarillas o rojas, o presentan un conflicto. No se hace esa consulta cuando agregados y eventos ya concuerdan. La petición pasa por la misma reserva coordinada de cuota y errores de cuota detienen la operación. `fixtures/players` usa caché de proceso de 6 minutos; no hay garantía de caché compartida entre instancias serverless. Ese coste condicional debe incluirse en presupuestos futuros.

@@ -14,10 +14,12 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
+    from .card_quality import reconcile_cards
     from .api_quota import api_process, record_response_headers, reserve_api_request
     from .operation_errors import OperationalError
     from .preview_mode import is_vercel_preview
 else:
+    from card_quality import reconcile_cards
     from api_quota import api_process, record_response_headers, reserve_api_request
     from operation_errors import OperationalError
     from preview_mode import is_vercel_preview
@@ -57,7 +59,7 @@ def _response_cache_ttl(endpoint: str, params: Dict[str, object]) -> int:
         return 360
     if endpoint == "fixtures" and "id" in params:
         return 45
-    if endpoint in {"fixtures/statistics", "fixtures/events"}:
+    if endpoint in {"fixtures/statistics", "fixtures/events", "fixtures/players"}:
         return 360
     if endpoint == "fixtures" and "team" in params:
         return 900
@@ -365,7 +367,7 @@ def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object
     return payload
 
 
-def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) -> Optional[int]:
+def _stat_value(statistics: object, stat_type: str) -> Optional[int]:
     if not isinstance(statistics, list):
         return None
     for item in statistics:
@@ -373,7 +375,7 @@ def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) 
             continue
         value = item.get("value")
         if value is None:
-            return 0 if none_is_zero else None
+            return None
         try:
             return int(float(str(value).replace("%", "")))
         except (TypeError, ValueError):
@@ -381,44 +383,48 @@ def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) 
     return None
 
 
-def _sum_stat(responses: object, stat_type: str, none_is_zero: bool = False) -> Optional[int]:
+def _sum_stat(responses: object, stat_type: str) -> Optional[int]:
     if not isinstance(responses, list) or len(responses) < 2:
         return None
     values = []
     for team in responses[:2]:
         if not isinstance(team, dict):
             return None
-        value = _stat_value(team.get("statistics"), stat_type, none_is_zero)
+        value = _stat_value(team.get("statistics"), stat_type)
         if value is None:
             return None
         values.append(value)
     return sum(values)
 
 
-def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
+def _stats_for_fixture(
+    fixture_id: int, home_id: object = None, away_id: object = None,
+    verify_players: bool = False,
+) -> Dict[str, object]:
     ahora = time.monotonic()
     with _STATS_LOCK:
         cache = _STATS_CACHE.get(fixture_id)
         if cache and ahora - cache[0] < 60:
-            return dict(cache[1])
+            calidad = cache[1].get("tarjetas_calidad", {}) if isinstance(cache[1], dict) else {}
+            requiere_auditoria = (
+                verify_players
+                and isinstance(calidad, dict)
+                and calidad.get("estado") in {"INCOMPLETO_SIN_CONSENSO", "CONFLICTO_NUMERICO"}
+                and calidad.get("player_audit_attempted") is not True
+            )
+            if not requiere_auditoria:
+                return dict(cache[1])
     payload = _get_json("fixtures/statistics", {"fixture": fixture_id})
     responses = payload.get("response", [])
     corners = _sum_stat(responses, "Corner Kicks")
-    yellow = _sum_stat(responses, "Yellow Cards")
-    red = _sum_stat(responses, "Red Cards", none_is_zero=True)
+    yellow_aggregate = _sum_stat(responses, "Yellow Cards")
+    red_aggregate = _sum_stat(responses, "Red Cards")
     shots_on_target = _sum_stat(responses, "Shots on Goal")
-    cards = yellow + red if yellow is not None and red is not None else None
 
     # Events are an audit signal for cards. They do not replace empty statistics.
-    event_count = None
+    events_payload = None
     try:
         events_payload = _get_json("fixtures/events", {"fixture": fixture_id})
-        events = events_payload.get("response", [])
-        if isinstance(events, list):
-            event_count = sum(
-                1 for event in events
-                if isinstance(event, dict) and str(event.get("type", "")).casefold() == "card"
-            )
     except OperationalError as error:
         if error.code.startswith("API_QUOTA_"):
             raise
@@ -426,19 +432,55 @@ def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
     except Exception as error:
         print("API-Football events fixture={} error: {}".format(fixture_id, error))
 
-    mismatch = cards is not None and event_count is not None and cards != event_count
+    cards_audit = reconcile_cards(payload, None, events_payload, home_id, away_id)
+    player_audit_error = None
+    player_audit_attempted = False
+    if verify_players and cards_audit["needs_player_audit"] and home_id is not None and away_id is not None:
+        player_audit_attempted = True
+        try:
+            players_payload = _get_json("fixtures/players", {"fixture": fixture_id})
+            cards_audit = reconcile_cards(payload, players_payload, events_payload, home_id, away_id)
+        except OperationalError as error:
+            if error.code.startswith("API_QUOTA_"):
+                raise
+            player_audit_error = error.code
+            print("API-Football card player audit fixture={} code={}".format(fixture_id, error.code))
+        except Exception as error:
+            player_audit_error = type(error).__name__
+            print("API-Football card player audit fixture={} code={}".format(fixture_id, player_audit_error))
+    yellow = cards_audit.get("yellow_total")
+    red = cards_audit.get("red_total")
+    cards = cards_audit.get("combined_total")
+    mismatch = cards_audit.get("quality") == "CONFLICTO_NUMERICO"
     if mismatch:
-        print(
-            "API-Football validación de tarjetas fixture={}: statistics={} events={}".format(
-                fixture_id, cards, event_count
-            )
-        )
+        print("API-Football card source conflict fixture={} yellow_status={} red_status={}".format(
+            fixture_id, cards_audit.get("yellow_status"), cards_audit.get("red_status"),
+        ))
     resultado = {
         "corners_total": corners,
         "tarjetas_total": cards,
         "tarjetas_amarillas_total": yellow,
         "tarjetas_rojas_total": red,
-        "tarjetas_eventos_total": event_count,
+        "tarjetas_eventos_total": cards_audit.get("events_total"),
+        "tarjetas_amarillas_agregadas": yellow_aggregate,
+        "tarjetas_rojas_agregadas": red_aggregate,
+        "tarjetas_calidad": {
+            "estado": cards_audit.get("quality"),
+            "amarillas": cards_audit.get("yellow_status"),
+            "rojas": cards_audit.get("red_status"),
+            "player_audit_attempted": player_audit_attempted,
+            "player_audit_error": player_audit_error,
+            "fuentes": [
+                "estadisticas_agregadas",
+                "eventos" if events_payload is not None else "eventos_no_disponibles",
+                "jugadores" if player_audit_attempted and player_audit_error is None else "jugadores_no_consultados_o_no_disponibles",
+            ],
+            "amarillas_agregadas": yellow_aggregate,
+            "rojas_agregadas": red_aggregate,
+            "amarillas_jugadores": cards_audit.get("players_yellow_total"),
+            "rojas_jugadores": cards_audit.get("players_red_total"),
+            "tarjetas_eventos": cards_audit.get("events_total"),
+        },
         "tarjetas_discrepancia": mismatch,
         "tiros_a_puerta_total": shots_on_target,
         "fuente_estadisticas": "API-Football",
@@ -492,7 +534,10 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
     }
     if isinstance(fixture.get("id"), int) and state in {"en_juego", "finalizado"}:
         try:
-            result.update(_stats_for_fixture(fixture["id"]))
+            result.update(_stats_for_fixture(
+                fixture["id"], home.get("id"), away.get("id"),
+                verify_players=state == "finalizado",
+            ))
         except OperationalError as error:
             if error.code.startswith("API_QUOTA_"):
                 raise
@@ -516,6 +561,7 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
                 "fuente_estadisticas": "API-Football",
             })
             print("Error API-Football statistics fixture={}: {}".format(fixture.get("id"), error))
+    result["consultado_en"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     return result
 
 
