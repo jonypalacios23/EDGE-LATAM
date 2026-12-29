@@ -5,8 +5,10 @@ from typing import Dict, Union
 
 if __package__:
     from .value import calcular_valor
+    from .validacion_entradas import validar_cuota, validar_promedio
 else:
     from value import calcular_valor
+    from validacion_entradas import validar_cuota, validar_promedio
 
 
 def analizar_corners(
@@ -15,10 +17,9 @@ def analizar_corners(
     cuota_over_9_5: float,
 ) -> Dict[str, Union[float, str]]:
     """Estima la probabilidad de 10 o más córners con una distribución Poisson."""
-    if promedio_local < 0 or promedio_visitante < 0:
-        raise ValueError("Los promedios de córners no pueden ser negativos.")
-    if cuota_over_9_5 <= 1:
-        raise ValueError("La cuota decimal debe ser mayor que 1.")
+    promedio_local = validar_promedio(promedio_local, "corners", "local")
+    promedio_visitante = validar_promedio(promedio_visitante, "corners", "visitante")
+    cuota_over_9_5 = validar_cuota(cuota_over_9_5)
 
     media_total = promedio_local + promedio_visitante
     probabilidad = 1 - sum(

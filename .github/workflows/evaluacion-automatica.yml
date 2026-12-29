@@ -1,9 +1,16 @@
-name: EDGE LATAM · Captura y evaluación automática
+name: EDGE LATAM · Operaciones independientes
 
 on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      authorize_production:
+        description: "Confirmar explícitamente una ejecución productiva autorizada"
+        required: true
+        default: false
+        type: boolean
+  # Main pushes remain inert unless EDGE_AUTOMATIONS_ENABLED is explicitly true.
   push:
     branches:
       - main
@@ -14,55 +21,99 @@ permissions:
   contents: read
 
 concurrency:
-  group: edge-latam-evaluacion-automatica
+  group: edge-latam-operations
   cancel-in-progress: false
 
 jobs:
-  actualizar-y-evaluar:
+  capture:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
+    name: Captura prepartido
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - name: Validar configuración
-        env:
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: |
-          set -euo pipefail
-          if [ -z "$CRON_SECRET" ]; then
-            echo "Falta configurar el secreto CRON_SECRET en GitHub Actions."
-            exit 1
-          fi
-
-      - name: Capturar pronósticos prepartido y cuotas
+      - name: Capturar pronósticos y cuotas
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
         run: |
           set -euo pipefail
+          if [ -z "$CRON_SECRET" ]; then echo "CONFIG_CRON_SECRET_MISSING"; exit 1; fi
           base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
-          curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${base%/}/api/cron/capturar-prepartido"
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          for attempt in 1 2 3; do
+            status="$(curl --silent --show-error --connect-timeout 15 --max-time 600 \
+              -o "$response_file" -w '%{http_code}' \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${base%/}/api/cron/capturar-prepartido" || true)"
+            body="$(cat "$response_file")"
+            echo "captura HTTP ${status:-000}: ${body}"
+            if [ "$status" = "200" ] && echo "$body" | jq -e '.ok == true' >/dev/null; then exit 0; fi
+            retryable="$(echo "$body" | jq -r '.detail.retryable // empty' 2>/dev/null || true)"
+            if [ "$status" = "000" ] || [ "$status" = "408" ] || [ "$status" = "425" ]; then retryable=true; fi
+            if [ -z "$retryable" ] && [ "$status" -ge 500 ] 2>/dev/null; then retryable=true; fi
+            if [ "$retryable" != "true" ] || [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
 
-      - name: Actualizar marcadores y liquidar mercados oficiales
+  update-results:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
+    name: Actualización oficial de resultados
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Actualizar resultados y liquidar mercados
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
         run: |
           set -euo pipefail
+          if [ -z "$CRON_SECRET" ]; then echo "CONFIG_CRON_SECRET_MISSING"; exit 1; fi
           base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
-          respuesta="$(curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${base%/}/api/cron/actualizar-partidos")"
-          echo "$respuesta"
-          echo "$respuesta" | jq -e '.ok == true' >/dev/null
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          for attempt in 1 2 3; do
+            status="$(curl --silent --show-error --connect-timeout 15 --max-time 600 \
+              -o "$response_file" -w '%{http_code}' \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${base%/}/api/cron/actualizar-partidos" || true)"
+            body="$(cat "$response_file")"
+            echo "resultados HTTP ${status:-000}: ${body}"
+            if [ "$status" = "200" ] && echo "$body" | jq -e '.ok == true' >/dev/null; then exit 0; fi
+            retryable="$(echo "$body" | jq -r '.detail.retryable // empty' 2>/dev/null || true)"
+            if [ "$status" = "000" ] || [ "$status" = "408" ] || [ "$status" = "425" ]; then retryable=true; fi
+            if [ -z "$retryable" ] && [ "$status" -ge 500 ] 2>/dev/null; then retryable=true; fi
+            if [ "$retryable" != "true" ] || [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
 
-      - name: Evaluar pronósticos fuera de muestra
+  evaluate:
+    if: vars.EDGE_AUTOMATIONS_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.authorize_production == true)
+    name: Evaluación prospectiva guardada
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Evaluar snapshots prepartido ya persistidos
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           EDGE_BASE_URL: ${{ vars.EDGE_BASE_URL }}
         run: |
           set -euo pipefail
+          if [ -z "$CRON_SECRET" ]; then echo "CONFIG_CRON_SECRET_MISSING"; exit 1; fi
           base="${EDGE_BASE_URL:-https://edge-latam.vercel.app}"
-          curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 600 \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${base%/}/api/cron/evaluar-modelo"
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          for attempt in 1 2 3; do
+            status="$(curl --silent --show-error --connect-timeout 15 --max-time 600 \
+              -o "$response_file" -w '%{http_code}' \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "${base%/}/api/cron/evaluar-modelo" || true)"
+            body="$(cat "$response_file")"
+            echo "evaluación HTTP ${status:-000}: ${body}"
+            if [ "$status" = "200" ] && echo "$body" | jq -e '.ok == true' >/dev/null; then exit 0; fi
+            retryable="$(echo "$body" | jq -r '.detail.retryable // empty' 2>/dev/null || true)"
+            if [ "$status" = "000" ] || [ "$status" = "408" ] || [ "$status" = "425" ]; then retryable=true; fi
+            if [ -z "$retryable" ] && [ "$status" -ge 500 ] 2>/dev/null; then retryable=true; fi
+            if [ "$retryable" != "true" ] || [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done

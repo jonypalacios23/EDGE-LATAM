@@ -32,7 +32,7 @@ def probar_suma_estadisticas_por_equipo():
     ]
     assert _sum_stat(response, "Corner Kicks") == 6
     assert _sum_stat(response, "Yellow Cards") == 5
-    assert _sum_stat(response, "Red Cards", none_is_zero=True) == 1
+    assert _sum_stat(response, "Red Cards") is None
 
 
 def probar_no_hay_total_si_statistics_vacio():
@@ -75,6 +75,7 @@ def probar_fixture_y_coincidencia():
         result = _fixture_to_result(fixture)
     assert result and result["estado"] == "finalizado", result
     assert result["fixture_id"] == 12345
+    assert datetime.fromisoformat(result["consultado_en"]).utcoffset() == timedelta(0)
     assert buscar_resultado_por_ids(1111, 1120, [result]) == result
     assert buscar_resultado_por_ids(1111, 1460, [result]) is None
 
@@ -101,6 +102,9 @@ def probar_odds_reales_sin_vig_por_mercado():
     goles = parsed["goles_over_2_5"]
     assert goles["over"] == 2.10 and goles["under"] == 1.75
     assert abs(goles["probabilidad_sin_margen"] - ((1 / 2.10) / (1 / 2.10 + 1 / 1.75))) < 1e-9
+    assert goles["periodo"] is None
+    assert goles["reglas_liquidacion_verificadas"] is False
+    assert goles["api_market_name"] == "Goals Over/Under"
     assert parsed["doble_oportunidad_1x"]["over"] == 1.25
     assert 0 < parsed["doble_oportunidad_1x"]["probabilidad_sin_margen"] < 1
 
@@ -125,13 +129,17 @@ def probar_endpoint_conecta_odds_y_marca_estimacion():
          patch("main.obtener_resultados_partidos", return_value=[]), \
          patch("main.obtener_resultado_por_fixture_id", return_value=None), \
          patch("main.obtener_cuotas_fixture", return_value=cuotas) as consultar_cuotas, \
+         patch("main.liga_elegible", return_value=True), \
+         patch("main.partido_en_liga_habilitada", return_value=True), \
          patch("main._guardar_historico"):
         respuesta = obtener_partidos_api()
     consultar_cuotas.assert_called_once_with(444)
     picks = respuesta["partidos"][0]["picks_valor"]
     goles = next(pick for pick in picks if pick["tipo"] == "goles_over_2_5")
     corners = next(pick for pick in picks if pick["tipo"] == "corners_over_8_5")
-    assert not goles["comparacion_estimada"] and goles["cuota_fuente"] == "Book"
+    assert goles["comparacion_estimada"] and goles["cuota_fuente"] == "Book"
+    assert goles["comparacion_economica"] == "NO_EVALUABLE"
+    assert goles["valor_esperado_teorico"] is None and goles["stake_pct"] == 0
     assert corners["comparacion_estimada"] and not corners["tiene_valor"]
 
 
@@ -157,11 +165,14 @@ def probar_reutiliza_odds_guardadas_entre_instancias():
          patch("main.obtener_resultados_partidos", return_value=[]), \
          patch("main.obtener_resultado_por_fixture_id", return_value=None), \
          patch("main.obtener_cuotas_fixture") as consultar_cuotas, \
+         patch("main.liga_elegible", return_value=True), \
+         patch("main.partido_en_liga_habilitada", return_value=True), \
          patch("main._guardar_historico"):
         respuesta = obtener_partidos_api()
     consultar_cuotas.assert_not_called()
     goles = next(pick for pick in respuesta["partidos"][0]["picks_valor"] if pick["tipo"] == "goles_over_2_5")
-    assert not goles["comparacion_estimada"]
+    assert goles["comparacion_estimada"]
+    assert goles["comparacion_economica"] == "NO_EVALUABLE"
 
 
 def probar_consulta_por_team_id_y_fecha_corta():
@@ -208,7 +219,8 @@ def probar_sin_coincidencia_conserva_prediccion_guardada():
         "local": "Otro local",
         "visitante": "Otro visitante",
     }
-    with patch("main.obtener_resultados_partidos", return_value=[resultado_ajeno]):
+    with patch("main.obtener_resultados_partidos", return_value=[resultado_ajeno]), \
+         patch("main.partido_en_liga_habilitada", return_value=True):
         response = obtener_partidos_hoy(local=boca["local"], visitante=boca["visitante"])
     response_boca = response["partidos"][0]
     assert response_boca["resultado_real"] is None
@@ -234,8 +246,8 @@ def probar_api_key_desde_entorno_o_env_local():
     ):
         try:
             _headers()
-        except RuntimeError as error:
-            assert str(error) == "Falta API_FOOTBALL_KEY en variable de entorno o archivo .env"
+        except Exception as error:
+            assert getattr(error, "code", None) == "CONFIG_API_KEY_MISSING"
             return
     raise AssertionError("Debía fallar cuando no hay clave en entorno ni en .env")
 

@@ -1,11 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [
-    {
-      "path": "/api/cron/actualizar-partidos",
-      "schedule": "0 11 * * *"
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{backend/preview_dataset.json,backend/preview_dataset_1.0.0.json,frontend/*.html}"
     }
-  ],
+  },
   "rewrites": [
     { "source": "/(.*)", "destination": "/api/index.py" }
   ]

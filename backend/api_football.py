@@ -13,6 +13,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .card_quality import reconcile_cards
+    from .api_quota import api_process, record_response_headers, reserve_api_request
+    from .operation_errors import OperationalError
+    from .preview_mode import is_vercel_preview
+else:
+    from card_quality import reconcile_cards
+    from api_quota import api_process, record_response_headers, reserve_api_request
+    from operation_errors import OperationalError
+    from preview_mode import is_vercel_preview
+
 
 API_BASE = "https://v3.football.api-sports.io"
 API_KEY_ENV = "API_FOOTBALL_KEY"
@@ -34,13 +45,21 @@ _API_RESPONSE_CACHE: Dict[tuple, Tuple[float, Dict[str, object]]] = {}
 _API_RESPONSE_LOCK = threading.RLock()
 
 
+def _bloquear_api_preview() -> None:
+    if is_vercel_preview():
+        raise OperationalError(
+            "preview", "PREVIEW_PROVIDER_DISABLED",
+            "API-Football está deshabilitada en Preview", status_code=503, retryable=False,
+        )
+
+
 def _response_cache_ttl(endpoint: str, params: Dict[str, object]) -> int:
     """Short-lived cache for repeat reads; odds keep their dedicated 3h cache."""
     if endpoint == "fixtures" and "date" in params:
         return 360
     if endpoint == "fixtures" and "id" in params:
         return 45
-    if endpoint in {"fixtures/statistics", "fixtures/events"}:
+    if endpoint in {"fixtures/statistics", "fixtures/events", "fixtures/players"}:
         return 360
     if endpoint == "fixtures" and "team" in params:
         return 900
@@ -78,9 +97,13 @@ def _load_api_key(env_path: Optional[Path] = None) -> Optional[str]:
 
 
 def _headers() -> Dict[str, str]:
+    _bloquear_api_preview()
     api_key = _load_api_key()
     if not api_key:
-        raise RuntimeError("Falta API_FOOTBALL_KEY en variable de entorno o archivo .env")
+        raise OperationalError(
+            "api_football", "CONFIG_API_KEY_MISSING",
+            "API-Football no está configurada", retryable=False,
+        )
     return {"x-apisports-key": api_key, "Accept": "application/json"}
 
 
@@ -135,8 +158,9 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
         bookmakers = fila.get("bookmakers", []) if isinstance(fila, dict) else []
         for bookmaker in bookmakers if isinstance(bookmakers, list) else []:
             nombre_casa = str(bookmaker.get("name", "")) if isinstance(bookmaker, dict) else ""
+            id_casa = bookmaker.get("id") if isinstance(bookmaker, dict) else None
             bets = bookmaker.get("bets", []) if isinstance(bookmaker, dict) else []
-            encontrados: Dict[str, Dict[str, float]] = {}
+            encontrados: Dict[str, Dict[str, object]] = {}
             ganador_1x2: Dict[str, float] = {}
             cuota_1x = None
             for bet in bets if isinstance(bets, list) else []:
@@ -184,7 +208,11 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                         continue
                     if odd <= 1:
                         continue
-                    encontrados.setdefault(tipo, {})[lado] = odd
+                    encontrados.setdefault(tipo, {}).update({
+                        lado: odd,
+                        "api_market_id": bet.get("id"),
+                        "api_market_name": str(bet.get("name") or ""),
+                    })
             for tipo, lados in encontrados.items():
                 if "over" not in lados or "under" not in lados:
                     continue
@@ -195,7 +223,14 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                     "under": under,
                     "probabilidad_sin_margen": p_over / (p_over + p_under),
                     "source": nombre_casa or "API-Football odds",
+                    "bookmaker_id": id_casa,
+                    "bookmaker_name": nombre_casa or None,
+                    "mercado_id": tipo,
+                    "api_market_id": lados.get("api_market_id"),
+                    "api_market_name": lados.get("api_market_name"),
                     "linea": _ODDS_LINEAS[tipo],
+                    "periodo": None,
+                    "reglas_liquidacion_verificadas": False,
                     "capturada_en": datetime.now(timezone.utc).isoformat(),
                 }
                 actual = por_mercado.get(tipo)
@@ -209,6 +244,14 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
                     "over": cuota_1x,
                     "probabilidad_sin_margen": (probabilidades["home"] + probabilidades["draw"]) / suma,
                     "source": nombre_casa or "API-Football odds",
+                    "bookmaker_id": id_casa,
+                    "bookmaker_name": nombre_casa or None,
+                    "mercado_id": "doble_oportunidad_1x",
+                    "api_market_id": None,
+                    "api_market_name": "Double Chance",
+                    "linea": None,
+                    "periodo": None,
+                    "reglas_liquidacion_verificadas": False,
                     "capturada_en": datetime.now(timezone.utc).isoformat(),
                 }
                 actual_1x = por_mercado.get("doble_oportunidad_1x")
@@ -219,6 +262,7 @@ def _parse_odds(payload: Dict[str, object]) -> Dict[str, Dict[str, object]]:
 
 def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str, Dict[str, object]]:
     """Fetch pre-match odds at most once per fixture per documented three-hour interval."""
+    _bloquear_api_preview()
     try:
         fixture = int(fixture_id)
     except (TypeError, ValueError):
@@ -239,6 +283,14 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
         with _ODDS_LOCK:
             _ODDS_CACHE[fixture] = (ahora, odds, True)
         return odds
+    except OperationalError as error:
+        if error.code.startswith("API_QUOTA_"):
+            raise
+        print("Error API-Football odds fixture={}: {}".format(fixture, error))
+        odds = {"_meta": {"capturada_en": datetime.now(timezone.utc).isoformat(), "api_ok": False}}
+        with _ODDS_LOCK:
+            _ODDS_CACHE[fixture] = (ahora, odds, False)
+        return odds
     except Exception as error:
         print("Error API-Football odds fixture={}: {}".format(fixture, error))
         odds = {
@@ -254,27 +306,68 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
 
 
 def _get_json_original(path: str, params: Dict[str, object]) -> Dict[str, object]:
+    _bloquear_api_preview()
     url = "{}/{}?{}".format(API_BASE, path.lstrip("/"), urlencode(params))
-    request = Request(url, headers=_headers())
+    request_headers = _headers()
+    reserve_api_request()
+    request = Request(url, headers=request_headers)
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             status = response.getcode()
             body = response.read().decode("utf-8", errors="replace")
+            record_response_headers(getattr(response, "headers", {}), status)
     except HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError("API-Football status {} body: {}".format(error.code, body)) from error
+        record_response_headers(getattr(error, "headers", {}), error.code)
+        try:
+            error.read()
+        except Exception:
+            pass
+        if error.code == 429:
+            code, retryable = "API_QUOTA_EXHAUSTED", False
+        elif error.code in {401, 403}:
+            code, retryable = "API_AUTH_INVALID", False
+        elif error.code >= 500:
+            code, retryable = "API_PROVIDER_5XX", True
+        else:
+            code, retryable = "API_PROVIDER_REJECTED", False
+        raise OperationalError(
+            "api_football", code, "API-Football devolvió HTTP {}".format(error.code),
+            status_code=429 if error.code == 429 else 503,
+            retryable=retryable, provider_status=error.code,
+        ) from error
     except URLError as error:
-        raise RuntimeError("API-Football request failed: {}".format(error)) from error
+        raise OperationalError(
+            "api_football", "API_NETWORK_FAILURE", "No se pudo conectar con API-Football",
+            retryable=True,
+        ) from error
+    except TimeoutError as error:
+        raise OperationalError(
+            "api_football", "API_TIMEOUT", "API-Football agotó el tiempo de espera",
+            retryable=True,
+        ) from error
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as error:
-        raise RuntimeError("API-Football status {} body: {}".format(status, body)) from error
+        raise OperationalError(
+            "api_football", "API_INVALID_RESPONSE", "API-Football devolvió JSON inválido",
+            retryable=False, provider_status=status,
+        ) from error
     if payload.get("errors"):
-        raise RuntimeError("API-Football status {} errors/body: {}".format(status, json.dumps(payload, ensure_ascii=False)))
+        texto_error = json.dumps(payload.get("errors"), ensure_ascii=False).casefold()
+        if any(palabra in texto_error for palabra in ("quota", "limit", "too many", "requests")):
+            code, retryable = "API_QUOTA_EXHAUSTED", False
+        elif any(palabra in texto_error for palabra in ("key", "authorization", "credential", "token")):
+            code, retryable = "API_AUTH_INVALID", False
+        else:
+            code, retryable = "API_PROVIDER_REJECTED", False
+        raise OperationalError(
+            "api_football", code, "API-Football reportó un error de proveedor",
+            retryable=retryable, provider_status=status,
+        )
     return payload
 
 
-def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) -> Optional[int]:
+def _stat_value(statistics: object, stat_type: str) -> Optional[int]:
     if not isinstance(statistics, list):
         return None
     for item in statistics:
@@ -282,7 +375,7 @@ def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) 
             continue
         value = item.get("value")
         if value is None:
-            return 0 if none_is_zero else None
+            return None
         try:
             return int(float(str(value).replace("%", "")))
         except (TypeError, ValueError):
@@ -290,60 +383,104 @@ def _stat_value(statistics: object, stat_type: str, none_is_zero: bool = False) 
     return None
 
 
-def _sum_stat(responses: object, stat_type: str, none_is_zero: bool = False) -> Optional[int]:
+def _sum_stat(responses: object, stat_type: str) -> Optional[int]:
     if not isinstance(responses, list) or len(responses) < 2:
         return None
     values = []
     for team in responses[:2]:
         if not isinstance(team, dict):
             return None
-        value = _stat_value(team.get("statistics"), stat_type, none_is_zero)
+        value = _stat_value(team.get("statistics"), stat_type)
         if value is None:
             return None
         values.append(value)
     return sum(values)
 
 
-def _stats_for_fixture(fixture_id: int) -> Dict[str, Optional[int]]:
+def _stats_for_fixture(
+    fixture_id: int, home_id: object = None, away_id: object = None,
+    verify_players: bool = False,
+) -> Dict[str, object]:
     ahora = time.monotonic()
     with _STATS_LOCK:
         cache = _STATS_CACHE.get(fixture_id)
         if cache and ahora - cache[0] < 60:
-            return dict(cache[1])
+            calidad = cache[1].get("tarjetas_calidad", {}) if isinstance(cache[1], dict) else {}
+            requiere_auditoria = (
+                verify_players
+                and isinstance(calidad, dict)
+                and calidad.get("estado") in {"INCOMPLETO_SIN_CONSENSO", "CONFLICTO_NUMERICO"}
+                and calidad.get("player_audit_attempted") is not True
+            )
+            if not requiere_auditoria:
+                return dict(cache[1])
     payload = _get_json("fixtures/statistics", {"fixture": fixture_id})
     responses = payload.get("response", [])
     corners = _sum_stat(responses, "Corner Kicks")
-    yellow = _sum_stat(responses, "Yellow Cards")
-    red = _sum_stat(responses, "Red Cards", none_is_zero=True)
+    yellow_aggregate = _sum_stat(responses, "Yellow Cards")
+    red_aggregate = _sum_stat(responses, "Red Cards")
     shots_on_target = _sum_stat(responses, "Shots on Goal")
-    cards = yellow + red if yellow is not None and red is not None else None
 
     # Events are an audit signal for cards. They do not replace empty statistics.
-    event_count = None
+    events_payload = None
     try:
         events_payload = _get_json("fixtures/events", {"fixture": fixture_id})
-        events = events_payload.get("response", [])
-        if isinstance(events, list):
-            event_count = sum(
-                1 for event in events
-                if isinstance(event, dict) and str(event.get("type", "")).casefold() == "card"
-            )
+    except OperationalError as error:
+        if error.code.startswith("API_QUOTA_"):
+            raise
+        print("API-Football events fixture={} error: {}".format(fixture_id, error))
     except Exception as error:
         print("API-Football events fixture={} error: {}".format(fixture_id, error))
 
-    mismatch = cards is not None and event_count is not None and cards != event_count
+    cards_audit = reconcile_cards(payload, None, events_payload, home_id, away_id)
+    player_audit_error = None
+    player_audit_attempted = False
+    if verify_players and cards_audit["needs_player_audit"] and home_id is not None and away_id is not None:
+        player_audit_attempted = True
+        try:
+            players_payload = _get_json("fixtures/players", {"fixture": fixture_id})
+            cards_audit = reconcile_cards(payload, players_payload, events_payload, home_id, away_id)
+        except OperationalError as error:
+            if error.code.startswith("API_QUOTA_"):
+                raise
+            player_audit_error = error.code
+            print("API-Football card player audit fixture={} code={}".format(fixture_id, error.code))
+        except Exception as error:
+            player_audit_error = type(error).__name__
+            print("API-Football card player audit fixture={} code={}".format(fixture_id, player_audit_error))
+    yellow = cards_audit.get("yellow_total")
+    red = cards_audit.get("red_total")
+    cards = cards_audit.get("combined_total")
+    mismatch = cards_audit.get("quality") == "CONFLICTO_NUMERICO"
     if mismatch:
-        print(
-            "API-Football validación de tarjetas fixture={}: statistics={} events={}".format(
-                fixture_id, cards, event_count
-            )
-        )
+        print("API-Football card source conflict fixture={} yellow_status={} red_status={}".format(
+            fixture_id, cards_audit.get("yellow_status"), cards_audit.get("red_status"),
+        ))
     resultado = {
         "corners_total": corners,
         "tarjetas_total": cards,
         "tarjetas_amarillas_total": yellow,
         "tarjetas_rojas_total": red,
-        "tarjetas_eventos_total": event_count,
+        "tarjetas_eventos_total": cards_audit.get("events_total"),
+        "tarjetas_amarillas_agregadas": yellow_aggregate,
+        "tarjetas_rojas_agregadas": red_aggregate,
+        "tarjetas_calidad": {
+            "estado": cards_audit.get("quality"),
+            "amarillas": cards_audit.get("yellow_status"),
+            "rojas": cards_audit.get("red_status"),
+            "player_audit_attempted": player_audit_attempted,
+            "player_audit_error": player_audit_error,
+            "fuentes": [
+                "estadisticas_agregadas",
+                "eventos" if events_payload is not None else "eventos_no_disponibles",
+                "jugadores" if player_audit_attempted and player_audit_error is None else "jugadores_no_consultados_o_no_disponibles",
+            ],
+            "amarillas_agregadas": yellow_aggregate,
+            "rojas_agregadas": red_aggregate,
+            "amarillas_jugadores": cards_audit.get("players_yellow_total"),
+            "rojas_jugadores": cards_audit.get("players_red_total"),
+            "tarjetas_eventos": cards_audit.get("events_total"),
+        },
         "tarjetas_discrepancia": mismatch,
         "tiros_a_puerta_total": shots_on_target,
         "fuente_estadisticas": "API-Football",
@@ -397,7 +534,22 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
     }
     if isinstance(fixture.get("id"), int) and state in {"en_juego", "finalizado"}:
         try:
-            result.update(_stats_for_fixture(fixture["id"]))
+            result.update(_stats_for_fixture(
+                fixture["id"], home.get("id"), away.get("id"),
+                verify_players=state == "finalizado",
+            ))
+        except OperationalError as error:
+            if error.code.startswith("API_QUOTA_"):
+                raise
+            result.update({
+                "corners_total": None,
+                "tarjetas_total": None,
+                "tarjetas_amarillas_total": None,
+                "tarjetas_rojas_total": None,
+                "tiros_a_puerta_total": None,
+                "error_estadisticas": str(error),
+                "fuente_estadisticas": "API-Football",
+            })
         except Exception as error:
             result.update({
                 "corners_total": None,
@@ -409,11 +561,13 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
                 "fuente_estadisticas": "API-Football",
             })
             print("Error API-Football statistics fixture={}: {}".format(fixture.get("id"), error))
+    result["consultado_en"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     return result
 
 
 def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[Dict[str, object]]:
     """Fetch each requested fixture by team IDs and its calendar date."""
+    _bloquear_api_preview()
     results: List[Dict[str, object]] = []
     fixture_ids = set()
     requests_cache: Dict[tuple, List[object]] = {}
@@ -447,6 +601,11 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
                     )
                     response = payload.get("response", [])
                     requests_cache[cache_key] = response if isinstance(response, list) else []
+                except OperationalError as error:
+                    if error.code.startswith("API_QUOTA_"):
+                        raise
+                    print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
+                    requests_cache[cache_key] = []
                 except Exception as error:
                     print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
                     # Keep processing the other fixtures so one failed lookup cannot blank the full slate.
@@ -478,6 +637,7 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
 
 def obtener_resultado_por_fixture_id(fixture_id: object) -> Optional[Dict[str, object]]:
     """Refresh one fixture by its stable API ID, independent of date/team matching."""
+    _bloquear_api_preview()
     try:
         fixture_id_int = int(fixture_id)
     except (TypeError, ValueError):
@@ -524,6 +684,7 @@ def _get_json(endpoint, params=None):
     on every read. The API already accepts the requested timezone, so that
     doubled the daily fixture-list cost without being needed for the board.
     """
+    _bloquear_api_preview()
     parametros = params or {}
     ttl = _response_cache_ttl(endpoint, parametros)
     if ttl <= 0:

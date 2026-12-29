@@ -5,8 +5,10 @@ from typing import Dict, Union
 
 if __package__:
     from .value import calcular_valor
+    from .validacion_entradas import validar_cuota, validar_promedio
 else:
     from value import calcular_valor
+    from validacion_entradas import validar_cuota, validar_promedio
 
 
 def analizar_tiros(
@@ -15,10 +17,9 @@ def analizar_tiros(
     cuota_over_8_5: float,
 ) -> Dict[str, Union[float, str]]:
     """Estima la probabilidad de 9 o más tiros a puerta con Poisson."""
-    if promedio_local_tiros < 0 or promedio_visitante_tiros < 0:
-        raise ValueError("Los promedios de tiros no pueden ser negativos.")
-    if cuota_over_8_5 <= 1:
-        raise ValueError("La cuota decimal debe ser mayor que 1.")
+    promedio_local_tiros = validar_promedio(promedio_local_tiros, "tiros", "local")
+    promedio_visitante_tiros = validar_promedio(promedio_visitante_tiros, "tiros", "visitante")
+    cuota_over_8_5 = validar_cuota(cuota_over_8_5)
 
     media_total = promedio_local_tiros + promedio_visitante_tiros
     probabilidad = 1 - sum(

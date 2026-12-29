@@ -91,6 +91,7 @@
     .sin-valor { color: #c62828; }
     .con-valor { color: #16803c; font-size: 2.5rem; }
     .error { color: #c62828; }
+    .aviso-desactualizado { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; color: #775600; background: #fff6d8; font-weight: 700; }
     .mercados-completos {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -186,12 +187,14 @@
       .acceso-admin { padding: 8px 10px; font-size: .84rem; }
     }
   </style>
+  <!-- EDGE_PREVIEW_BOOTSTRAP -->
 </head>
 <body>
+  <!-- EDGE_PREVIEW_BANNER -->
   <main>
     <div class="barra-utilidades">
       <span class="marca-app">EDGE LATAM</span>
-      <a id="acceso_admin" class="acceso-admin" href="https://edge-latam.vercel.app/control-interno.html">Control interno</a>
+      <a id="acceso_admin" class="acceso-admin" href="/admin">Control interno</a>
     </div>
     <nav class="pestanas" aria-label="Tipo de análisis">
       <button class="pestana activa" type="button" data-vista="hoy" aria-selected="true">Lista de Hoy</button>
@@ -207,6 +210,7 @@
       <h1>Lista de Hoy</h1>
       <p id="banner_valor" class="banner-valor" aria-live="polite"></p>
       <button id="actualizar_lista" type="button" class="boton-actualizar-partido">Actualizar partidos</button>
+      <p id="aviso_preview_recarga" class="nota-cuotas" role="status" hidden></p>
       <ul id="lista_apuestas_hoy" aria-live="polite"></ul>
     </section>
 
@@ -233,9 +237,9 @@
           <section class="mercado-completo">
             <h2>Córners · Over 9.5</h2>
             <label for="corners_local">Promedio local</label>
-            <input id="corners_local" name="promedio_local" type="number" min="0" step="any" required>
+            <input id="corners_local" name="promedio_local" type="number" min="0" max="27" step="any" title="Máximo admitido: 27 córners por partido" required>
             <label for="corners_visitante">Promedio visitante</label>
-            <input id="corners_visitante" name="promedio_visitante" type="number" min="0" step="any" required>
+            <input id="corners_visitante" name="promedio_visitante" type="number" min="0" max="27" step="any" title="Máximo admitido: 27 córners por partido" required>
             <label for="corners_cuota">Cuota</label>
             <input id="corners_cuota" name="cuota_over_9_5" type="number" min="1.01" step="any" required>
           </section>
@@ -243,9 +247,9 @@
           <section class="mercado-completo">
             <h2>Goles · Over 2.5</h2>
             <label for="goles_local">Promedio local</label>
-            <input id="goles_local" name="promedio_local_goles" type="number" min="0" step="any" required>
+            <input id="goles_local" name="promedio_local_goles" type="number" min="0" max="9" step="any" title="Máximo admitido: 9 goles por partido" required>
             <label for="goles_visitante">Promedio visitante</label>
-            <input id="goles_visitante" name="promedio_visitante_goles" type="number" min="0" step="any" required>
+            <input id="goles_visitante" name="promedio_visitante_goles" type="number" min="0" max="9" step="any" title="Máximo admitido: 9 goles por partido" required>
             <label for="goles_cuota">Cuota</label>
             <input id="goles_cuota" name="cuota_over_2_5" type="number" min="1.01" step="any" required>
           </section>
@@ -253,9 +257,9 @@
           <section class="mercado-completo">
             <h2>Tarjetas · Over 4.5</h2>
             <label for="tarjetas_local">Promedio local</label>
-            <input id="tarjetas_local" name="promedio_local_tarjetas" type="number" min="0" step="any" required>
+            <input id="tarjetas_local" name="promedio_local_tarjetas" type="number" min="0" max="16" step="any" title="Máximo admitido: 16 tarjetas por partido" required>
             <label for="tarjetas_visitante">Promedio visitante</label>
-            <input id="tarjetas_visitante" name="promedio_visitante_tarjetas" type="number" min="0" step="any" required>
+            <input id="tarjetas_visitante" name="promedio_visitante_tarjetas" type="number" min="0" max="16" step="any" title="Máximo admitido: 16 tarjetas por partido" required>
             <label for="tarjetas_cuota">Cuota</label>
             <input id="tarjetas_cuota" name="cuota_over_4_5" type="number" min="1.01" step="any" required>
           </section>
@@ -263,9 +267,9 @@
           <section class="mercado-completo">
             <h2>Tiros a Puerta · Over 8.5</h2>
             <label for="tiros_local">Promedio local</label>
-            <input id="tiros_local" name="promedio_local_tiros" type="number" min="0" step="any" required>
+            <input id="tiros_local" name="promedio_local_tiros" type="number" min="0" max="23" step="any" title="Máximo admitido: 23 tiros a puerta por partido" required>
             <label for="tiros_visitante">Promedio visitante</label>
-            <input id="tiros_visitante" name="promedio_visitante_tiros" type="number" min="0" step="any" required>
+            <input id="tiros_visitante" name="promedio_visitante_tiros" type="number" min="0" max="23" step="any" title="Máximo admitido: 23 tiros a puerta por partido" required>
             <label for="tiros_cuota">Cuota</label>
             <input id="tiros_cuota" name="cuota_over_8_5" type="number" min="1.01" step="any" required>
           </section>
@@ -281,10 +285,10 @@
 
       <form id="formulario">
         <label id="etiqueta_local" for="promedio_local">Promedio local</label>
-        <input id="promedio_local" name="promedio_local" type="number" min="0" step="any" required>
+        <input id="promedio_local" name="promedio_local" type="number" min="0" max="27" step="any" required>
 
         <label id="etiqueta_visitante" for="promedio_visitante">Promedio visitante</label>
-        <input id="promedio_visitante" name="promedio_visitante" type="number" min="0" step="any" required>
+        <input id="promedio_visitante" name="promedio_visitante" type="number" min="0" max="27" step="any" required>
 
         <label id="etiqueta_cuota" for="cuota_over_9_5">Cuota Over 9.5</label>
         <input id="cuota_over_9_5" name="cuota_over_9_5" type="number" min="1.01" step="any" required>
@@ -301,7 +305,12 @@
       ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
         ? `${window.location.protocol}//${window.location.hostname}:8000`
         : "";
-    const apiUrl = (ruta) => `${API_BASE_URL}${ruta}`;
+    const previewInfo = window.EDGE_PREVIEW_INFO || null;
+    const previewCase = new URLSearchParams(window.location.search).get("preview_case");
+    const conEscenarioPreview = (ruta) => previewCase
+      ? `${ruta}${ruta.includes("?") ? "&" : "?"}preview_case=${encodeURIComponent(previewCase)}`
+      : ruta;
+    const apiUrl = (ruta) => `${API_BASE_URL}${conEscenarioPreview(ruta)}`;
     const formulario = document.querySelector("#formulario");
     const boton = document.querySelector("#boton");
     const resultado = document.querySelector("#resultado");
@@ -316,7 +325,7 @@
     const enlaceAdmin = document.querySelector("#acceso_admin");
     enlaceAdmin.href = ["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port === "5500"
       ? apiUrl("/admin")
-      : "https://edge-latam.vercel.app/control-interno.html";
+      : "/admin";
     const mercadosCompletos = [
       { nombre: "Córners", opcion: "Más de 9.5 córners", endpoint: "corners", tipo: "corners", campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"], resultado: "corners_total", linea: 9.5, unidad: "córners" },
       { nombre: "Goles", opcion: "Más de 2.5 goles", endpoint: "goles", tipo: "goles", campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"], resultado: "goles_total", linea: 2.5, unidad: "goles" },
@@ -346,6 +355,7 @@
         campos: ["promedio_local", "promedio_visitante", "cuota_over_9_5"],
         etiquetas: ["Promedio local", "Promedio visitante", "Cuota Over 9.5"],
         endpoint: "corners",
+        maximo: 27,
       },
       goles: {
         titulo: "Analizador de goles",
@@ -353,6 +363,7 @@
         campos: ["promedio_local_goles", "promedio_visitante_goles", "cuota_over_2_5"],
         etiquetas: ["Promedio local de goles", "Promedio visitante de goles", "Cuota Over 2.5"],
         endpoint: "goles",
+        maximo: 9,
       },
       tarjetas: {
         titulo: "Analizador de tarjetas",
@@ -360,6 +371,7 @@
         campos: ["promedio_local_tarjetas", "promedio_visitante_tarjetas", "cuota_over_4_5"],
         etiquetas: ["Promedio local de tarjetas", "Promedio visitante de tarjetas", "Cuota Over 4.5"],
         endpoint: "tarjetas",
+        maximo: 16,
       },
       tiros: {
         titulo: "Analizador de tiros a puerta",
@@ -367,10 +379,15 @@
         campos: ["promedio_local_tiros", "promedio_visitante_tiros", "cuota_over_8_5"],
         etiquetas: ["Promedio local de tiros a puerta", "Promedio visitante de tiros a puerta", "Cuota Over 8.5"],
         endpoint: "tiros",
+        maximo: 23,
       },
     };
 
     let mercadoActivo = "corners";
+    let analisisCompletoVigente = false;
+    let analisisIndividualVigente = false;
+    let solicitudCompletaActual = 0;
+    let solicitudIndividualActual = 0;
     const valoresPorMercado = Object.fromEntries(
       Object.entries(mercados).map(([clave, mercado]) => [
         clave,
@@ -400,6 +417,7 @@
       document.querySelector("#descripcion").textContent = mercado.descripcion;
       ["#etiqueta_local", "#etiqueta_visitante", "#etiqueta_cuota"].forEach((selector, indice) => {
         document.querySelector(selector).textContent = mercado.etiquetas[indice];
+        entradas[indice].max = indice < 2 ? String(mercado.maximo) : "";
         entradas[indice].name = mercado.campos[indice];
         entradas[indice].id = mercado.campos[indice];
         entradas[indice].value = valoresPorMercado[clave][mercado.campos[indice]];
@@ -412,6 +430,20 @@
         pestana.setAttribute("aria-selected", String(activa));
       });
     }
+
+    function marcarResultadoDesactualizado(elemento, vigente, valor) {
+      if (!valor || !elemento || elemento.hidden) return;
+      let aviso = elemento.querySelector(".aviso-desactualizado");
+      if (!aviso) {
+        aviso = document.createElement("p");
+        aviso.className = "aviso-desactualizado";
+        aviso.setAttribute("role", "status");
+        aviso.textContent = "Resultado desactualizado: cambiaron los parámetros. Analiza de nuevo para actualizarlo.";
+        elemento.prepend(aviso);
+      }
+    }
+    formularioCompleto.addEventListener("input", () => marcarResultadoDesactualizado(resultadoCompleto, analisisCompletoVigente, true));
+    formulario.addEventListener("input", () => marcarResultadoDesactualizado(resultado, analisisIndividualVigente, true));
 
     async function cargarListaHoy() { return cargarPartidosPorLiga(); }
 
@@ -463,17 +495,26 @@
       const tarjeta = document.createElement("article");
       tarjeta.className = `mercado-prediccion ${pick.tiene_valor ? "mercado-con-valor" : "mercado-sin-valor"}`;
       const titulo = document.createElement("h3");
-      titulo.textContent = pick.tiene_valor ? `✅ Apuesta sugerida · ${pick.mercado}` : `⛔ No apostar · ${pick.mercado}`;
+      const noEvaluable = pick.comparacion_economica === "NO_EVALUABLE";
+      titulo.textContent = noEvaluable
+        ? `⚪ Comparación económica no evaluable · ${pick.mercado}`
+        : (pick.tiene_valor ? `✅ Señal favorable · ${pick.mercado}` : `⛔ Señal no favorable · ${pick.mercado}`);
       tarjeta.appendChild(titulo);
       const porcentaje = (valor) => valor == null ? "—" : `${Number(valor).toFixed(1)}%`;
       const edge = Number(pick.edge_pct || 0);
       const detalle = document.createElement("p");
-      detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Mercado: ${porcentaje(pick.probabilidad_implicita_pct)} · Edge: ${edge > 0 ? "+" : ""}${edge.toFixed(1)}%`;
+      if (noEvaluable) {
+        detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Edge V1 provisional: ${edge > 0 ? "+" : ""}${edge.toFixed(1)}%`;
+      } else {
+        const edgeMercado = Number(pick.edge_mercado_sin_margen_pp || 0);
+        const ev = pick.valor_esperado_teorico == null ? "—" : `${Number(pick.valor_esperado_teorico).toFixed(3)} por unidad`;
+        detalle.textContent = `Probabilidad estimada: ${porcentaje(pick.probabilidad_real_pct)} · Mercado sin margen: ${porcentaje(pick.probabilidad_mercado_sin_margen)} · Edge: ${edgeMercado > 0 ? "+" : ""}${edgeMercado.toFixed(1)} pp · Equilibrio cuota: ${porcentaje(pick.probabilidad_equilibrio_cuota == null ? null : pick.probabilidad_equilibrio_cuota * 100)} · EV teórico: ${ev}`;
+      }
       tarjeta.appendChild(detalle);
-      if (pick.comparacion_estimada) {
+      if (noEvaluable || pick.comparacion_estimada) {
         const notaCuota = document.createElement("p");
         notaCuota.className = "comparacion-estimada";
-        notaCuota.textContent = "Comparación estimada: faltan cuotas reales de ambos lados; el Edge no confirma valor.";
+        notaCuota.textContent = `Comparación económica NO EVALUABLE: ${pick.motivo_no_evaluable || "faltan datos verificables del mercado y su liquidación"}. El Edge V1 provisional no demuestra valor económico.`;
         tarjeta.appendChild(notaCuota);
       }
 
@@ -547,16 +588,19 @@
     }
 
     async function cargarPartidosPorLiga() {
-      if (cargandoListaHoy) return;
+      if (cargandoListaHoy) return null;
       cargandoListaHoy = true;
       try {
         const respuesta = await fetch(apiUrl(`/api/partidos?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
-        if (!respuesta.ok) throw new Error(datos.detail || "No se pudo cargar la lista.");
+        if (!respuesta.ok) throw new Error(typeof datos.detail === "string" ? datos.detail : datos.detail?.detail || "No se pudo cargar la lista.");
         listaApuestasHoy.querySelector("#error-lista")?.remove();
         const todos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const hoy = hoyLocal();
-        const partidos = todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
+        const esPreview = Boolean(previewInfo || datos.preview);
+        const partidos = esPreview
+          ? todos
+          : todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
         const firma = JSON.stringify(partidos.map((partido) => ({
           id: clavePartidoUI(partido),
           liga: nombreLigaVisible(partido),
@@ -574,7 +618,7 @@
         const picksVerdes = partidos.reduce((suma, p) => suma + (p.picks_valor || []).filter((pick) => pick.tiene_valor).length, 0);
         const partidosConValor = partidos.filter((p) => (p.picks_valor || []).some((pick) => pick.tiene_valor)).length;
         bannerValor.textContent = `${partidos.length} partidos hoy · ${partidosConValor} partidos con valor · ${picksVerdes} de ${totalMercados} mercados recomendados`;
-        if (firma === firmaListaHoy) return;
+        if (firma === firmaListaHoy) return true;
         const listaYaRenderizada = firmaListaHoy !== null;
         const estadoAbierto = new Set(
           [...listaApuestasHoy.querySelectorAll("details[data-refresh-key][open]")]
@@ -626,6 +670,7 @@
             .find((detalle) => detalle.dataset.refreshKey === claveEnfocada);
           reemplazo?.querySelector("summary")?.focus({ preventScroll: true });
         }
+        return true;
       } catch (error) {
         console.error("Error al cargar partidos:", error);
         bannerValor.textContent = "No se pudo actualizar la lista de partidos.";
@@ -635,6 +680,7 @@
           aviso.textContent = "Intenta actualizar en unos minutos.";
           listaApuestasHoy.appendChild(aviso);
         }
+        return false;
       } finally {
         cargandoListaHoy = false;
       }
@@ -646,11 +692,15 @@
       try {
         const respuesta = await fetch(apiUrl(`/api/historico?v=${Date.now()}`), { cache: "no-store" });
         const datos = await respuesta.json();
-        if (!respuesta.ok) throw new Error("No se pudo cargar el histórico.");
+        if (!respuesta.ok) throw new Error(typeof datos.detail === "string" ? datos.detail : datos.detail?.detail || "No se pudo cargar el histórico.");
         const partidos = Array.isArray(datos.partidos) ? datos.partidos : [];
         const resumen = datos.resumen || {};
-        const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
-        resumenHistorico.textContent = `Resultados confirmados: ${resumen.ganados || 0} ganados · ${resumen.perdidos || 0} perdidos · ${acierto} de acierto. ${resumen.picks_estimados || 0} veredictos provisionales.`;
+        if (datos.preview) {
+          resumenHistorico.textContent = `Demostración sintética: ${resumen.partidos_sinteticos || 0} registros y ${resumen.picks_sinteticos || 0} resultados de ejemplo (${resumen.ganados_sinteticos || 0} ganados, ${resumen.perdidos_sinteticos || 0} perdidos). No son resultados oficiales ni rendimiento prospectivo.`;
+        } else {
+          const acierto = resumen.porcentaje_acierto == null ? "—" : `${resumen.porcentaje_acierto}%`;
+          resumenHistorico.textContent = `Resumen descriptivo global (incluye legacy; no es solo rendimiento prospectivo): ${resumen.ganados || 0} ganados · ${resumen.perdidos || 0} perdidos · ${acierto} de acierto. Legacy: ${resumen.partidos_legacy || 0} partidos · Registros etiquetados prospectivos: ${resumen.partidos_prospectivos_clasificados || 0} · Sin clasificación: ${resumen.partidos_sin_clasificacion || 0}. Pendientes: ${resumen.picks_pendientes || 0} · Provisionales: ${resumen.picks_estimados || 0} · Liquidados sin verificación oficial: ${resumen.picks_liquidados_sin_verificacion_oficial || 0}.`;
+        }
         const firma = JSON.stringify(partidos.map((partido) => [
           partido.fixture_id, partido.local, partido.visitante, partido.fecha_local,
           partido.marcador_final, (partido.picks_valor || []).map((pick) => [
@@ -684,10 +734,27 @@
           const titulo = document.createElement("h3");
           titulo.textContent = `${partido.local} vs ${partido.visitante} · ${partido.marcador_final || "Finalizado"} · ${nombreLigaVisible(partido)}`;
           tarjeta.appendChild(titulo);
+          const clase = document.createElement("p");
+          clase.className = "nota-historico";
+          clase.textContent = partido.clasificacion_observacion === "legacy_historica"
+            ? "Registro legacy · separado de métricas prospectivas"
+            : partido.clasificacion_observacion === "prospectiva_demo_no_evaluable"
+              ? "Demo sintética · sin evidencia prospectiva evaluable"
+              : partido.clasificacion_observacion === "prospectiva_verificable"
+                ? datos.preview ? "Demo sintética · etiqueta prospectiva ilustrativa" : "Registro prospectivo · evidencia temporal registrada"
+                : "Sin clasificación prospectiva confirmada";
+          tarjeta.appendChild(clase);
           (partido.picks_valor || []).forEach((pick) => {
             const linea = document.createElement("p");
             const simbolo = pick.resultado_pick === "GANADO" ? "✅" : pick.resultado_pick === "PERDIDO" ? "❌" : "—";
-            linea.textContent = `${simbolo} ${pick.mercado}: ${pick.resultado_pick || "Sin veredicto"}${pick.resultado_estimado ? " · Resultado provisional" : ""}`;
+            const verificacion = pick.resultado_demo
+              ? " · Demo sintético, no oficial"
+              : pick.resultado_estimado
+                ? " · Resultado provisional"
+                : ["GANADO", "PERDIDO"].includes(pick.resultado_pick) && !["API-Football", "API Football"].includes(pick.resultado_fuente)
+                  ? " · Sin verificación oficial"
+                  : "";
+            linea.textContent = `${simbolo} ${pick.mercado}: ${pick.resultado_pick || "Pendiente de liquidación"}${verificacion}`;
             tarjeta.appendChild(linea);
           });
           elemento.appendChild(tarjeta);
@@ -773,85 +840,124 @@
     window.addEventListener("pageshow", iniciarActualizacionListaHoy);
     iniciarActualizacionListaHoy();
     cargarListaHoy();
-    botonActualizarLista.addEventListener("click", cargarListaHoy);
+      const avisoRecargaPreview = document.querySelector("#aviso_preview_recarga");
+      botonActualizarLista.addEventListener("click", async () => {
+        avisoRecargaPreview.hidden = true;
+        const recargado = await cargarPartidosPorLiga();
+        if (recargado === null) return;
+        if (previewInfo) {
+        avisoRecargaPreview.hidden = false;
+        avisoRecargaPreview.textContent = recargado
+          ? "Datos de demostración recargados. No se consultaron fuentes en vivo."
+          : "No se pudo recargar el dataset de demostración. No se consultaron fuentes en vivo.";
+      }
+    });
 
     formularioCompleto.addEventListener("submit", async (evento) => {
       evento.preventDefault();
+      if (!formularioCompleto.reportValidity()) return;
+      const solicitudId = ++solicitudCompletaActual;
       resultadoCompleto.hidden = false;
       resultadoCompleto.className = "";
       resultadoCompleto.textContent = "Analizando los cuatro mercados…";
+      analisisCompletoVigente = false;
       botonCompleto.disabled = true;
 
       const datos = Object.fromEntries(new FormData(formularioCompleto));
-      const equipoLocal = datos.equipo_local;
-      const equipoVisitante = datos.equipo_visitante;
+      const equipoLocal = String(datos.equipo_local || "").trim().replace(/\s+/g, " ");
+      const equipoVisitante = String(datos.equipo_visitante || "").trim().replace(/\s+/g, " ");
+      const firmaEntrada = JSON.stringify({ ...datos, equipo_local: equipoLocal, equipo_visitante: equipoVisitante });
+      if (!equipoLocal || !equipoVisitante) {
+        resultadoCompleto.className = "error";
+        resultadoCompleto.textContent = "Escribe los nombres de los dos equipos.";
+        botonCompleto.disabled = false;
+        return;
+      }
+      if (equipoLocal.toLocaleLowerCase() === equipoVisitante.toLocaleLowerCase()) {
+        resultadoCompleto.className = "error";
+        resultadoCompleto.textContent = "El equipo local y el visitante deben ser diferentes.";
+        botonCompleto.disabled = false;
+        return;
+      }
+      const payload = {
+        local: equipoLocal,
+        visitante: equipoVisitante,
+      };
+      for (const mercado of mercadosCompletos) {
+        mercado.campos.forEach((campo) => { payload[campo] = Number(datos[campo]); });
+      }
 
       try {
-        const resultados = await Promise.all(mercadosCompletos.map(async (mercado) => {
-          const payload = Object.fromEntries(
-            mercado.campos.map((campo) => [campo, Number(datos[campo])])
-          );
-          const respuestaAnalisis = await fetch(apiUrl(`/analizar-${mercado.endpoint}`), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          const analisis = await respuestaAnalisis.json();
-          if (!respuestaAnalisis.ok) {
-            throw new Error(`${mercado.nombre}: ${analisis.detail || "falló el análisis."}`);
-          }
+        const respuesta = await fetch(apiUrl("/analizar-partido-completo"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const analisisCompleto = await respuesta.json();
+        if (solicitudId !== solicitudCompletaActual) return;
+        if (!respuesta.ok) {
+          const detalle = Array.isArray(analisisCompleto.detail)
+            ? analisisCompleto.detail.map((item) => item.msg).join("; ")
+            : analisisCompleto.detail;
+          throw new Error(detalle || "No se pudo completar el análisis.");
+        }
+        const firmaActual = JSON.stringify({
+          ...Object.fromEntries(new FormData(formularioCompleto)),
+          equipo_local: String(formularioCompleto.elements.equipo_local.value || "").trim().replace(/\s+/g, " "),
+          equipo_visitante: String(formularioCompleto.elements.equipo_visitante.value || "").trim().replace(/\s+/g, " "),
+        });
+        if (firmaActual !== firmaEntrada) {
+          resultadoCompleto.className = "error";
+          resultadoCompleto.textContent = "Los parámetros cambiaron durante el análisis. Vuelve a analizar para obtener resultados vigentes.";
+          return;
+        }
 
-          return { mercado, analisis };
-        }));
-
-        const apuestas = resultados.filter(({ analisis }) => analisis.recomendacion !== "NO HAY VALOR").length;
-        const filas = resultados.map(({ mercado, analisis }) => {
+        const resultados = analisisCompleto.mercados;
+        const apuestas = resultados.filter((analisis) => analisis.recomendacion !== "NO HAY VALOR").length;
+        const filas = resultados.map((analisis) => {
           const mercadoProbabilidad = 1 / analisis.cuota;
           const edge = (analisis.probabilidad - mercadoProbabilidad) * 100;
-          if (analisis.recomendacion === "NO HAY VALOR") {
-            return `
-              <article class="fila-resultado fila-no-apuesta">
-                <strong>${mercado.nombre}</strong><br>
-                ⛔ NO APOSTAR<br>
-                Probabilidad: ${(analisis.probabilidad * 100).toFixed(1)}% · Mercado: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)}%
-              </article>
-            `;
-          }
+          const positivo = analisis.recomendacion !== "NO HAY VALOR";
           return `
-            <article class="fila-resultado fila-apuesta">
-              <strong>${mercado.nombre} · ${mercado.opcion}</strong><br>
-              ✅ APOSTAR<br>
-              Probabilidad: ${(analisis.probabilidad * 100).toFixed(1)}% · Mercado: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge: +${edge.toFixed(1)}%
+            <article class="fila-resultado ${positivo ? "fila-apuesta" : "fila-no-apuesta"}">
+              <strong>${analisis.mercado} · ${analisis.opcion}</strong><br>
+              ${positivo ? "✅ SEÑAL FAVORABLE" : "⛔ SEÑAL NO FAVORABLE"}<br>
+              Probabilidad estimada: ${(analisis.probabilidad * 100).toFixed(1)}% · Probabilidad implícita bruta: ${(mercadoProbabilidad * 100).toFixed(1)}% · Edge bruto: ${edge >= 0 ? "+" : ""}${edge.toFixed(1)} pp · Valor calculado por el módulo: ${Number(analisis.valor).toFixed(1)}%
             </article>
           `;
         }).join("");
         const resumen = apuestas === 0
-          ? "No hay señales de valor en este partido."
-          : `${apuestas} de 4 mercados muestran valor.`;
+          ? "Ningún mercado presenta una señal favorable."
+          : `${apuestas} de 4 mercados presentan una señal favorable.`;
 
         resultadoCompleto.innerHTML = `
           <h2 id="resumen_partido"></h2>
           ${filas}
           <p class="resumen-completo">${resumen}</p>
+          <p class="nota-cuotas">${previewInfo ? "PREVIEW · Simulación manual con datos ingresados. " : "Simulación manual. "}La probabilidad implícita usa una sola cuota (1/cuota), sin quitar el margen completo del mercado. El veredicto usa el valor calculado por este módulo; el Edge bruto en pp no es ese umbral. Este análisis no se registra como evidencia prospectiva.</p>
         `;
         resultadoCompleto.querySelector("#resumen_partido").textContent =
-          `Partido: ${equipoLocal} vs. ${equipoVisitante}`;
+          `Partido: ${analisisCompleto.local} vs. ${analisisCompleto.visitante}`;
+        analisisCompletoVigente = true;
       } catch (error) {
         resultadoCompleto.className = "error";
         resultadoCompleto.textContent = `Error: ${error.message}. Intenta de nuevo.`;
       } finally {
-        botonCompleto.disabled = false;
+        if (solicitudId === solicitudCompletaActual) botonCompleto.disabled = false;
       }
     });
 
     formulario.addEventListener("submit", async (evento) => {
       evento.preventDefault();
+      const solicitudId = ++solicitudIndividualActual;
       resultado.hidden = false;
       resultado.className = "";
       resultado.textContent = "Analizando…";
       boton.disabled = true;
 
       const datos = Object.fromEntries(new FormData(formulario));
+      const firmaEntrada = JSON.stringify(datos);
+      analisisIndividualVigente = false;
       for (const campo of Object.keys(datos)) datos[campo] = Number(datos[campo]);
 
       try {
@@ -861,29 +967,43 @@
           body: JSON.stringify(datos),
         });
         const analisis = await respuesta.json();
+        if (solicitudId !== solicitudIndividualActual) return;
         if (!respuesta.ok) {
           throw new Error(analisis.detail || "No se pudo completar el análisis.");
+        }
+        if (JSON.stringify(Object.fromEntries(new FormData(formulario))) !== firmaEntrada) {
+          analisisIndividualVigente = false;
+          resultado.className = "error";
+          resultado.textContent = "Los parámetros cambiaron durante el análisis. Vuelve a analizar para obtener resultados vigentes.";
+          return;
         }
 
         const probabilidad = (analisis.probabilidad * 100).toFixed(2);
         const recomendacion = analisis.recomendacion;
         const implicita = 1 / analisis.cuota;
         const edge = (analisis.probabilidad - implicita) * 100;
+        const mercado = mercados[mercadoActivo];
+        const lineaMercado = mercadosCompletos.find((item) => item.endpoint === mercadoActivo);
         resultado.innerHTML = `
+          <p><strong>Mercado evaluado:</strong> ${lineaMercado ? lineaMercado.opcion : ""}</p>
           <div class="metricas">
-            <div><strong>Probabilidad:</strong> ${probabilidad}%</div>
-            <div><strong>Mercado:</strong> ${(implicita * 100).toFixed(2)}%</div>
-            <div><strong>Edge:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)}%</div>
+            <div><strong>Probabilidad estimada:</strong> ${probabilidad}%</div>
+            <div><strong>Probabilidad implícita bruta:</strong> ${(implicita * 100).toFixed(2)}%</div>
+            <div><strong>Edge bruto:</strong> ${edge >= 0 ? "+" : ""}${edge.toFixed(2)} pp</div>
+            <div><strong>Valor calculado por el módulo:</strong> ${Number(analisis.valor).toFixed(2)}%</div>
           </div>
           <p class="recomendacion ${recomendacion === "NO HAY VALOR" ? "sin-valor" : "con-valor"}">
-            ${recomendacion === "NO HAY VALOR" ? "⛔ NO APOSTAR" : "✅ APOSTAR"}
+            ${recomendacion === "NO HAY VALOR" ? "⛔ SEÑAL NO FAVORABLE" : "✅ SEÑAL FAVORABLE"}
           </p>
+          <p class="nota-cuotas">${previewInfo ? "PREVIEW · Simulación manual con datos ingresados. " : "Simulación manual. "}La probabilidad implícita usa una sola cuota (1/cuota), sin quitar el margen completo del mercado. El veredicto usa el valor calculado por este módulo; el Edge bruto en pp no es ese umbral. Este análisis no se registra como evidencia prospectiva.</p>
         `;
+        analisisIndividualVigente = true;
       } catch (error) {
+        analisisIndividualVigente = false;
         resultado.className = "error";
         resultado.textContent = `Error: ${error.message}. Intenta de nuevo.`;
       } finally {
-        boton.disabled = false;
+        if (solicitudId === solicitudIndividualActual) boton.disabled = false;
       }
     });
   </script>

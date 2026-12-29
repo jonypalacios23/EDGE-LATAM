@@ -5,8 +5,10 @@ from typing import Dict, Union
 
 if __package__:
     from .value import calcular_valor
+    from .validacion_entradas import validar_cuota, validar_promedio
 else:
     from value import calcular_valor
+    from validacion_entradas import validar_cuota, validar_promedio
 
 
 def analizar_tarjetas(
@@ -15,10 +17,9 @@ def analizar_tarjetas(
     cuota_over_4_5: float,
 ) -> Dict[str, Union[float, str]]:
     """Estima la probabilidad de 5 o más tarjetas con una distribución Poisson."""
-    if promedio_local_tarjetas < 0 or promedio_visitante_tarjetas < 0:
-        raise ValueError("Los promedios de tarjetas no pueden ser negativos.")
-    if cuota_over_4_5 <= 1:
-        raise ValueError("La cuota decimal debe ser mayor que 1.")
+    promedio_local_tarjetas = validar_promedio(promedio_local_tarjetas, "tarjetas", "local")
+    promedio_visitante_tarjetas = validar_promedio(promedio_visitante_tarjetas, "tarjetas", "visitante")
+    cuota_over_4_5 = validar_cuota(cuota_over_4_5)
 
     media_total = promedio_local_tarjetas + promedio_visitante_tarjetas
     probabilidad = 1 - sum(

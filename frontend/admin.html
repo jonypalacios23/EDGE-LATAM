@@ -37,14 +37,16 @@
     .metrica strong { display: block; margin-top: 4px; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
     @media (max-width: 640px) { body { padding: 10px; } main { padding: 16px; border-radius: 12px; } .cabecera { align-items: flex-start; flex-direction: column; } .volver { width: 100%; box-sizing: border-box; } .mercado-card { padding: 13px; } }
   </style>
+  <!-- EDGE_PREVIEW_BOOTSTRAP -->
 </head>
 <body>
+  <!-- EDGE_PREVIEW_BANNER -->
   <main>
     <div class="cabecera">
       <h1>Control interno de evidencia</h1>
       <a class="volver" id="volver" href="/">← Volver a EDGE LATAM</a>
     </div>
-    <p class="nota">Se muestran todas las ligas habilitadas. Las que aún no tienen registros aparecen como “RECOPILANDO”. La evaluación prospectiva se actualiza automáticamente cada 15 minutos. Los resultados estimados y las cuotas no reales no cuentan como evidencia verificada.</p>
+    <p id="nota_metodologia" class="nota">Se muestran todas las ligas habilitadas. Las que aún no tienen registros aparecen como “RECOPILANDO”. La evaluación prospectiva se actualiza automáticamente cada 15 minutos. Los resultados estimados y las cuotas no reales no cuentan como evidencia verificada.</p>
     <div class="controls">
       <label>Token de administración
         <input id="token" type="password" autocomplete="current-password" placeholder="EDGE_ADMIN_TOKEN">
@@ -58,21 +60,32 @@
         <input id="filtro" type="search" placeholder="Ej.: Colombia, Serie A, córners…" autocomplete="off">
       </label>
       <div id="filas" aria-live="polite"></div>
+      <p id="sin_coincidencias" class="nota" role="status" hidden>No se encontraron coincidencias. Intenta buscar otra liga o mercado.</p>
     </section>
   </main>
   <script>
     const apiBase = ["localhost", "127.0.0.1"].includes(location.hostname) && location.port === "5500"
       ? "http://localhost:8000" : "";
+    const previewInfo = window.EDGE_PREVIEW_INFO || null;
+    const previewCase = new URLSearchParams(location.search).get("preview_case");
     const estado = document.querySelector("#estado");
     const contenido = document.querySelector("#contenido");
     const filas = document.querySelector("#filas");
     const filtro = document.querySelector("#filtro");
+    const sinCoincidencias = document.querySelector("#sin_coincidencias");
+    const normalizarBusqueda = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
     const pct = (n) => n == null ? "—" : `${(Number(n) * 100).toFixed(1)}%`;
     const roi = (n) => n == null ? "—" : `${(Number(n) * 100).toFixed(2)}%`;
     const intervalo = (estimacion, ci) => estimacion == null ? "—" :
       `${pct(estimacion)} [${ci ? pct(ci[0]) + "–" + pct(ci[1]) : "sin IC"}]`;
+    const intervaloDecimal = (ci) => ci ? `${Number(ci[0]).toFixed(3)}–${Number(ci[1]).toFixed(3)}` : "Insuficiente";
     const tokenInput = document.querySelector("#token");
-    tokenInput.value = sessionStorage.getItem("edge_admin_token") || "";
+    tokenInput.value = previewInfo ? "" : (sessionStorage.getItem("edge_admin_token") || "");
+    if (previewInfo) {
+      document.querySelector(".controls").hidden = true;
+      estado.textContent = `Demostración congelada · ${previewInfo.version} · ${previewInfo.reference_date}`;
+      document.querySelector("#nota_metodologia").textContent = "Preview: automatizaciones reales bloqueadas. Los estados y fechas del panel son ejemplos congelados; no indican ejecuciones ni comprobaciones de Blob.";
+    }
     if (["localhost", "127.0.0.1"].includes(location.hostname) && ["5500", "8000"].includes(location.port)) {
       document.querySelector("#volver").href = `${location.protocol}//${location.hostname}:5500/`;
     }
@@ -81,24 +94,25 @@
       estado.textContent = "Consultando…";
       contenido.hidden = true;
       try {
-        const token = tokenInput.value.trim();
-        if (!token) throw new Error("Ingresa el token de administración para esta sesión.");
-        const respuesta = await fetch(`${apiBase}/api/admin/metricas?v=${Date.now()}`, {
+        const token = previewInfo ? "" : tokenInput.value.trim();
+        if (!previewInfo && !token) throw new Error("Ingresa el token de administración para esta sesión.");
+        const escenario = previewCase ? `&preview_case=${encodeURIComponent(previewCase)}` : "";
+        const respuesta = await fetch(`${apiBase}/api/admin/metricas?v=${Date.now()}${escenario}`, {
           cache: "no-store",
-          headers: { "X-Admin-Token": token },
+          headers: previewInfo ? {} : { "X-Admin-Token": token },
         });
         const data = await respuesta.json();
         if (!respuesta.ok) {
           if (respuesta.status === 403) sessionStorage.removeItem("edge_admin_token");
-          throw new Error(data.detail || "No se pudo consultar el panel.");
+          throw new Error(typeof data.detail === "string" ? data.detail : data.detail?.detail || "No se pudo consultar el panel.");
         }
-        sessionStorage.setItem("edge_admin_token", token);
+        if (!data.preview) sessionStorage.setItem("edge_admin_token", token);
         filas.replaceChildren();
         const gruposLiga = new Map();
         for (const item of data.mercados || []) {
           const card = document.createElement("article");
           card.className = "mercado-card";
-          card.dataset.search = `${item.pais || ""} ${item.liga || ""} ${item.mercado || ""} ${item.estado_evidencia || ""}`.toLocaleLowerCase("es");
+          card.dataset.search = normalizarBusqueda(`${item.pais || ""} ${item.liga || ""} ${item.mercado || ""} ${item.estado_evidencia || ""}`);
           const heading = document.createElement("div");
           heading.className = "mercado-cabecera";
           const title = document.createElement("div");
@@ -118,18 +132,27 @@
           const brier = item.brier_modelo_con_cuotas_pareadas == null || item.brier_mercado_sin_margen == null
             ? "—"
             : `${Number(item.brier_modelo_con_cuotas_pareadas).toFixed(3)} modelo · ${Number(item.brier_mercado_sin_margen).toFixed(3)} mercado`;
+          const logLoss = item.log_loss_modelo == null || item.log_loss_mercado_sin_margen == null
+            ? "—"
+            : `${Number(item.log_loss_modelo).toFixed(3)} modelo · ${Number(item.log_loss_mercado_sin_margen).toFixed(3)} mercado`;
           const metrics = [
             ["Resultados oficiales", item.partidos_finalizados_oficiales],
             ["Estimados excluidos", item.resultados_estimados_ignorados],
             ["Cuotas reales de cierre pareadas", item.n_picks_con_cuotas_reales],
             ["Pronósticos con cierre evaluado", item.capturas_cierre_prepartido_evaluadas],
             ["Brier · modelo / mercado", brier],
+            ["Log Loss · pronóstico archivado", item.log_loss_probabilidad_archivada == null ? "—" : Number(item.log_loss_probabilidad_archivada).toFixed(3)],
+            ["IC 99% temporal · diferencia Brier", intervaloDecimal(item.intervalo_diferencia_brier_99_bloques_temporales)],
+            ["Log Loss · modelo / mercado", logLoss],
+            ["IC 99% temporal · diferencia Log Loss", intervaloDecimal(item.intervalo_diferencia_log_loss_99_bloques_temporales)],
             ["VPP", intervalo(item.vpp, item.intervalos_95_aproximados?.vpp)],
             ["VPN", intervalo(item.vpn, item.intervalos_95_aproximados?.vpn)],
             ["Sensibilidad", intervalo(item.sensibilidad, item.intervalos_95_aproximados?.sensibilidad)],
             ["Especificidad", intervalo(item.especificidad, item.intervalos_95_aproximados?.especificidad)],
             ["ROI por unidad", roi(item.roi_por_unidad)],
+            ["IC 99% temporal · ROI", intervaloDecimal(item.intervalo_roi_99_bloques_temporales)],
           ];
+          if (data.preview) metrics.splice(1, 0, ["Resultados sintéticos excluidos", item.resultados_sinteticos_excluidos || 0]);
           const grid = document.createElement("div");
           grid.className = "metricas-grid";
           for (const [label, value] of metrics) {
@@ -154,16 +177,18 @@
             mercadosLiga.className = "liga-mercados";
             details.append(summary, mercadosLiga);
             filas.appendChild(details);
-            grupo = { details, mercados: mercadosLiga, total: 0 };
+          grupo = { details, summary, mercados: mercadosLiga, total: 0 };
             gruposLiga.set(claveLiga, grupo);
           }
           grupo.mercados.appendChild(card);
           grupo.total += 1;
-          grupo.details.querySelector("summary").textContent = `${item.liga || "Liga sin identificar"} · ${item.pais || ""} (${grupo.total} mercados)`;
+          grupo.summary.textContent = `${item.liga || "Liga sin identificar"} · ${item.pais || ""} (${grupo.total} mercados)`;
         }
         filtro.value = "";
+        sinCoincidencias.hidden = true;
         filtro.oninput = () => {
-          const consulta = filtro.value.trim().toLocaleLowerCase("es");
+          const consulta = normalizarBusqueda(filtro.value.trim());
+          let coincidenciasTotales = 0;
           for (const liga of filas.children) {
             let visibles = 0;
             for (const card of liga.querySelectorAll(".mercado-card")) {
@@ -171,13 +196,31 @@
               if (!card.hidden) visibles += 1;
             }
             liga.hidden = visibles === 0;
+            coincidenciasTotales += visibles;
+            const grupo = [...gruposLiga.values()].find((item) => item.details === liga);
+            if (grupo) {
+              grupo.summary.textContent = consulta
+                ? `${grupo.details.querySelector("summary").textContent.split(" (")[0]} (${visibles} de ${grupo.total} mercados)`
+                : `${grupo.details.querySelector("summary").textContent.split(" (")[0]} (${grupo.total} mercados)`;
+            }
           }
+          sinCoincidencias.hidden = !consulta || coincidenciasTotales > 0;
         };
+        const persistencia = data.preview
+          ? "dataset sintético congelado (sin consulta a Blob)"
+          : data.persistencia === "vercel_blob" ? "persistente (Vercel Blob)" : "archivo local; no persiste entre instancias de Vercel";
+        const evaluacion = data.preview
+          ? "DEMO: ninguna evaluación automática ejecutada"
+          : data.evaluacion_automatica?.evaluado_en
+            ? `última evaluación automática ${new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO")}`
+            : "evaluación automática pendiente del primer ciclo";
         document.querySelector("#resumen").textContent =
-          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos archivados: ${data.datos_historicos} · Última evaluación automática: ${data.evaluacion_automatica?.evaluado_en ? new Date(data.evaluacion_automatica.evaluado_en).toLocaleString("es-CO") : "pendiente del primer ciclo"} · Almacenamiento: ${data.persistencia === "vercel_blob" ? "persistente (Vercel Blob)" : "archivo local; no persiste entre instancias de Vercel"}. ${data.politica.nota}`;
+          `${data.ligas_configuradas || 0} ligas habilitadas · Partidos: ${data.clasificacion_observaciones?.partidos_analizados ?? data.datos_historicos} · Mercados analizados: ${data.clasificacion_observaciones?.mercados_analizados ?? "—"} · Señales favorables/no favorables: ${data.clasificacion_observaciones?.senales_favorables ?? "—"}/${data.clasificacion_observaciones?.senales_no_favorables ?? "—"} · Prospectivas verificables: ${data.clasificacion_observaciones?.predicciones_prospectivas_verificables ?? "—"} · Legacy: ${data.clasificacion_observaciones?.predicciones_legacy ?? "—"} · Resultados oficiales/estimados/pendientes: ${data.clasificacion_observaciones?.resultados_oficiales ?? "—"}/${data.clasificacion_observaciones?.resultados_estimados ?? "—"}/${data.clasificacion_observaciones?.resultados_pendientes ?? "—"} · Económicamente evaluables: ${data.clasificacion_observaciones?.observaciones_economicamente_evaluables ?? "—"} · ${evaluacion} · Persistencia: ${persistencia}. ${data.politica.nota}`;
         contenido.hidden = false;
         estado.className = "ok";
-        estado.textContent = `Indicadores cargados · ${new Date(data.generado_en).toLocaleString("es-CO")}`;
+        estado.textContent = data.preview
+          ? `Preview · datos congelados ${data.preview.version} · referencia ${data.preview.reference_date}`
+          : `Indicadores cargados · ${new Date(data.generado_en).toLocaleString("es-CO")}`;
       } catch (error) {
         estado.className = "error";
         estado.textContent = error.message;
@@ -185,7 +228,7 @@
     }
     document.querySelector("#cargar").addEventListener("click", cargarIndicadores);
     tokenInput.addEventListener("keydown", (event) => { if (event.key === "Enter") cargarIndicadores(); });
-    if (tokenInput.value) cargarIndicadores();
+    if (previewInfo || tokenInput.value) cargarIndicadores();
   </script>
 </body>
 </html>

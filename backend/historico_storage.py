@@ -6,14 +6,50 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+if __package__:
+    from .preview_mode import is_vercel_preview
+else:
+    from preview_mode import is_vercel_preview
+
 
 ROOT = Path(__file__).resolve().parent
 BLOB_PATH = "edge-latam/historico_partidos.json"
 _LOCK = threading.RLock()
 
 
+class HistoryStorageError(RuntimeError):
+    """Base class for safe, identifiable history storage failures."""
+
+    code = "STORAGE_ERROR"
+    dependency = "vercel_blob"
+
+
+class HistoryReadError(HistoryStorageError):
+    code = "STORAGE_READ_FAILED"
+
+
+class HistoryWriteError(HistoryStorageError):
+    code = "STORAGE_WRITE_FAILED"
+
+
+class HistoryConflictError(HistoryStorageError):
+    code = "STORAGE_ETAG_CONFLICT"
+
+
+class HistoryConfigurationError(HistoryStorageError):
+    code = "CONFIG_BLOB_TOKEN_MISSING"
+    dependency = "configuration"
+
+
+class PreviewStorageAccessError(HistoryStorageError):
+    code = "PREVIEW_STORAGE_DISABLED"
+    dependency = "preview"
+
+
 def _load_root_env() -> None:
     """Load storage credentials from the local root .env without overriding exports."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede cargar credenciales de almacenamiento")
     env_path = ROOT.parent / ".env"
     try:
         lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -37,6 +73,8 @@ def _load_root_env() -> None:
 
 
 def _blob_configured() -> bool:
+    if is_vercel_preview():
+        return False
     _load_root_env()
     return bool(
         os.environ.get("BLOB_READ_WRITE_TOKEN")
@@ -44,7 +82,13 @@ def _blob_configured() -> bool:
     )
 
 
+def _serverless_without_blob() -> bool:
+    return os.environ.get("VERCEL", "").casefold() == "1" and not _blob_configured()
+
+
 def _blob_client():
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede inicializar clientes Blob")
     try:
         from vercel.blob import sync as blob
     except ImportError as error:
@@ -55,31 +99,48 @@ def _blob_client():
 def _read_local(local_path: Optional[Path]) -> Tuple[Dict[str, object], Optional[str]]:
     path = local_path or ROOT / "historico_partidos.json"
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         payload = {"partidos": []}
+    except (OSError, UnicodeError) as error:
+        raise HistoryReadError("No se pudo leer el histórico local") from error
+    else:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise HistoryReadError("El histórico local no contiene JSON válido") from error
     if not isinstance(payload, dict) or not isinstance(payload.get("partidos"), list):
-        payload = {"partidos": []}
+        raise HistoryReadError("El histórico local no tiene el formato esperado")
     return payload, None
 
 
 def read_history(local_path: Optional[Path] = None) -> Tuple[Dict[str, object], Optional[str]]:
-    """Read Vercel Blob when configured; otherwise use the local JSON for development."""
+    """Read history without bootstrapping or writing when a Blob is absent."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede leer almacenamiento de producción")
     if not _blob_configured():
+        if _serverless_without_blob():
+            raise HistoryConfigurationError("Vercel Blob no está configurado en runtime")
         return _read_local(local_path)
     with _LOCK:
         blob = _blob_client()
         try:
             result = blob.get_blob(BLOB_PATH, access="private")
-            payload = json.loads(result.body.decode("utf-8"))
+            try:
+                payload = json.loads(result.body.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise HistoryReadError("El histórico de Blob no contiene JSON válido") from error
             if not isinstance(payload, dict) or not isinstance(payload.get("partidos"), list):
-                raise ValueError("El histórico de Vercel Blob no tiene el formato esperado")
+                raise HistoryReadError("El histórico de Blob no tiene el formato esperado")
             return payload, result.metadata.etag
-        except (FileNotFoundError, getattr(blob, "BlobNotFoundError", FileNotFoundError)):
-            # Bootstrap the private store from any local records on first connection.
-            payload, _ = _read_local(local_path)
-            write_history(payload, local_path, expected_etag=None, creating=True)
-            return payload, None
+        except getattr(blob, "BlobNotFoundError", FileNotFoundError):
+            # Absence may use the local seed as merge input, but reading never
+            # bootstraps or writes. The next writer must still create-only.
+            return _read_local(local_path)
+        except HistoryStorageError:
+            raise
+        except Exception as error:
+            raise HistoryReadError("No se pudo leer el histórico de Blob") from error
 
 
 def write_history(
@@ -89,6 +150,8 @@ def write_history(
     creating: bool = False,
 ) -> None:
     """Persist the snapshot in Blob with conditional writes; local JSON is dev fallback."""
+    if is_vercel_preview():
+        raise PreviewStorageAccessError("Preview no puede escribir almacenamiento")
     data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     if _blob_configured():
         with _LOCK:
@@ -96,16 +159,38 @@ def write_history(
             kwargs = {
                 "access": "private",
                 "content_type": "application/json; charset=utf-8",
-                "allow_overwrite": not creating,
+                # A write without a known ETag must be create-only. Never turn a
+                # failed/unknown read into an unconditional overwrite.
+                "allow_overwrite": bool(expected_etag),
                 "cache_control_max_age": 60,
             }
             if expected_etag:
                 kwargs["if_match"] = expected_etag
-            blob.put_blob(BLOB_PATH, data, **kwargs)
+            try:
+                blob.put_blob(BLOB_PATH, data, **kwargs)
+            except Exception as error:
+                response = getattr(error, "response", None)
+                status = (
+                    getattr(error, "status_code", None)
+                    or getattr(error, "status", None)
+                    or getattr(response, "status_code", None)
+                    or getattr(response, "status", None)
+                )
+                name = type(error).__name__.casefold()
+                if status in {409, 412} or "precondition" in name or "conflict" in name:
+                    raise HistoryConflictError("Conflicto de versión al guardar histórico") from error
+                raise HistoryWriteError("No se pudo guardar el histórico en Blob") from error
         return
+
+    if _serverless_without_blob():
+        raise HistoryConfigurationError("Vercel Blob no está configurado en runtime")
 
     path = local_path or ROOT / "historico_partidos.json"
     temporal = path.with_name(path.name + ".tmp")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporal.write_bytes(data)
-    temporal.replace(path)
+    try:
+        with _LOCK:
+            temporal.write_bytes(data)
+            temporal.replace(path)
+    except OSError as error:
+        raise HistoryWriteError("No se pudo guardar el histórico local") from error
