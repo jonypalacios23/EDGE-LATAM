@@ -150,7 +150,7 @@ test("la ruta Node está empaquetada de forma independiente y rechaza antes de i
   const apiDirectory = path.join(__dirname, "../api");
   const adapter = fs.readFileSync(path.join(apiDirectory, "blob-write.js"), "utf8");
   const apiFiles = fs.readdirSync(apiDirectory).sort();
-  assert.deepEqual(apiFiles, ["blob-write.js", "index.py"]);
+  assert.deepEqual(apiFiles, ["blob-read.js", "blob-write.js", "index.py"]);
   assert.equal(fs.existsSync(path.join(apiDirectory, "blob-write-sdk-compat.test.cjs")), false);
   assert.equal(fs.existsSync(path.join(__dirname, "test_blob_write_sdk_compat.cjs")), true);
   assert.equal(config.rewrites.some((rule) => rule.destination === "/api/index.py"), true);

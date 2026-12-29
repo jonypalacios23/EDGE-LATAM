@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, root_validator, validator
 
 if __package__:
@@ -101,7 +101,52 @@ async def contexto_de_consumo_api(request, call_next):
     }
     proceso = procesos.get(ruta, "lista_publica" if ruta in {"/api/partidos", "/partidos-hoy"} else "api_otro")
     with api_process(proceso):
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except HistoryStorageError as error:
+            request_id = correlation_id()
+            print(json.dumps({
+                "event": "request_storage_failure",
+                "route": ruta,
+                "dependency": error.dependency,
+                "code": error.code,
+                "stage": "storage",
+                "correlation_id": request_id,
+            }, sort_keys=True))
+            return JSONResponse(status_code=503, content={"detail": {
+                "code": error.code,
+                "correlation_id": request_id,
+            }})
+        except OperationalError as error:
+            request_id = correlation_id()
+            print(json.dumps({
+                "event": "request_dependency_failure",
+                "route": ruta,
+                "dependency": error.dependency,
+                "code": error.code,
+                "provider_status": error.provider_status,
+                "correlation_id": request_id,
+            }, sort_keys=True))
+            status = error.status_code if error.status_code >= 400 else 503
+            return JSONResponse(status_code=status, content={"detail": error.as_dict(request_id)})
+        except Exception as error:
+            if ruta not in {"/api/partidos", "/api/historico"}:
+                raise
+            request_id = correlation_id()
+            print(json.dumps({
+                "event": "request_internal_failure",
+                "route": ruta,
+                "dependency": "application",
+                "code": "PUBLIC_READ_OR_UPDATE_FAILED",
+                "stage": "route_handler",
+                "error_type": type(error).__name__,
+                "correlation_id": request_id,
+            }, sort_keys=True))
+            code = "PARTIDOS_UPDATE_FAILED" if ruta == "/api/partidos" else "HISTORY_READ_FAILED"
+            return JSONResponse(status_code=503, content={"detail": {
+                "code": code,
+                "correlation_id": request_id,
+            }})
 
 
 def _contenido_admin() -> str:
@@ -147,7 +192,13 @@ def obtener_metricas_admin(
         payload, _ = read_history(_ruta_historico())
         partidos = payload.get("partidos", []) if isinstance(payload, dict) else []
     except Exception as error:
-        print("No se pudo cargar histórico para el panel interno:", error)
+        print(json.dumps({
+            "event": "admin_history_read_failed",
+            "dependency": "vercel_blob",
+            "code": error.code if isinstance(error, HistoryStorageError) else type(error).__name__,
+            "stage": "admin_history_read",
+            "correlation_id": correlation_id(),
+        }, sort_keys=True))
         raise HTTPException(status_code=503, detail="El histórico no está disponible temporalmente.")
     partidos = [partido for partido in partidos if isinstance(partido, dict) and partido_en_liga_habilitada(partido)]
     resumen = resumir_evidencia(partidos)
@@ -347,6 +398,12 @@ def _cuotas_cache_vigente(cuotas: object) -> bool:
     return 0 <= edad < limite
 
 
+def _estado_terminal_oficial(resultado: object) -> bool:
+    if not isinstance(resultado, dict):
+        return False
+    return str(resultado.get("estado_corto", "")).upper() in {"FT", "AET", "PEN", "CANC", "PST", "ABD", "AWD", "WO"}
+
+
 def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[Dict[str, object], bool]:
     """Merge updates in place without dropping any pre-existing history row."""
     archivados = contenido.get("partidos", [])
@@ -376,7 +433,7 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
         ):
             tipos_captura.add("primera_sugerencia")
         capturas = []
-        if partido.get("captura_habilitada") is False:
+        if partido.get("es_finalizado") or partido.get("captura_habilitada") is False:
             capturas = []
         elif partido.get("captura_cierre_prepartido"):
             if "primera_sugerencia" not in tipos_captura:
@@ -405,6 +462,9 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
             "odds": partido.get("odds", {}),
             "picks_valor": partido.get("picks_valor", []),
         }
+        for campo in ("clasificacion_observacion", "origen_registro", "captura_prepartido_verificable"):
+            if partido.get(campo) is not None:
+                actual[campo] = partido[campo]
         # Recreate the current canonical candidate for existing capture types
         # too. A matching ID with altered immutable fields must not be silently
         # skipped just because the capture type was already present.
@@ -649,7 +709,13 @@ def obtener_partidos_hoy(
             except Exception as error:
                 if isinstance(error, OperationalError) and error.code.startswith("API_QUOTA_"):
                     raise
-                print("Error API:", error)
+                print(json.dumps({
+                    "event": "api_results_lookup_failed",
+                    "dependency": "api_football",
+                    "code": error.code if isinstance(error, OperationalError) else type(error).__name__,
+                    "stage": "team_date_results",
+                    "correlation_id": correlation_id(),
+                }, sort_keys=True))
                 resultados_api = []
                 error_api = True
             for partido in datos["partidos"]:
@@ -705,6 +771,12 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             return {"partidos": [], "picks_valor": []}
         datos["error_api"] = False
 
+        # Validate persistent history before spending provider quota or doing
+        # any update work. A failed read must not masquerade as empty history.
+        historial_calibracion, _ = read_history(_ruta_historico())
+        if not isinstance(historial_calibracion, dict) or not isinstance(historial_calibracion.get("partidos"), list):
+            raise HistoryReadError("El histórico no tiene el formato esperado")
+
         hoy = datetime.now(ZoneInfo("America/Bogota")).date()
         partidos = []
         cartelera_actualizada = False
@@ -753,6 +825,16 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                     datos["error_api"] = True
                     datos["error_code"] = _error_code(error)
                     print(json.dumps({"event": "prior_results_failure", "code": datos["error_code"]}, sort_keys=True))
+                    resultados_api = []
+                # Do not carry stale manual rows into today's active workflow.
+                # Re-add only fixtures for which the provider confirms a
+                # terminal status; unresolved past games remain non-evaluable.
+                previos_manuales = [
+                    partido for partido in previos_manuales
+                    if _estado_terminal_oficial(buscar_resultado_por_ids(
+                        partido.get("local_id"), partido.get("visitante_id"), resultados_api,
+                    ))
+                ]
                 partidos.extend(previos_manuales)
 
         for partido in partidos:
@@ -877,18 +959,13 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                     partido["goles_visitante"] = resultado["marcador_visitante"]
 
             fecha_partido = _fecha_local_partido(partido)
-            try:
-                fecha_vencida = datetime.strptime(fecha_partido, "%Y-%m-%d").date() < hoy
-            except ValueError:
-                fecha_vencida = False
             estado_api = str((resultado or {}).get("estado", "")).casefold()
             estado_api_corto = str((resultado or {}).get("estado_corto", "")).upper()
             estado_guardado = str(partido.get("estado", "")).upper()
             finalizado = (
-                fecha_vencida
-                or estado_api == "finalizado"
+                estado_api == "finalizado"
                 or estado_api_corto in {"FT", "AET", "PEN"}
-                or estado_guardado in {"FT", "AET", "PEN", "FINISHED", "FINALIZADO"}
+                or (resultado is None and estado_guardado in {"FT", "AET", "PEN", "FINISHED", "FINALIZADO"})
             )
             partido["es_finalizado"] = finalizado
             if finalizado:
@@ -897,26 +974,9 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                 goles_visitante = partido.get("goles_visitante")
                 if goles_local is not None and goles_visitante is not None:
                     partido["marcador_final"] = "{}-{}".format(goles_local, goles_visitante)
-                    pronostico = str(
-                        partido.get("prediccion")
-                        or (partido.get("prediccion_ia") or {}).get("mejor_apuesta", "")
-                    ).casefold()
-                    if "doble oportunidad 1x" in pronostico or pronostico.strip() == "1x":
-                        partido["resultado_prediccion"] = "GANADO" if float(goles_local) >= float(goles_visitante) else "PERDIDO"
-                    elif "gana local" in pronostico or "victoria local" in pronostico:
-                        partido["resultado_prediccion"] = "GANADO" if float(goles_local) > float(goles_visitante) else "PERDIDO"
-                    elif "gana visitante" in pronostico or "victoria visitante" in pronostico:
-                        partido["resultado_prediccion"] = "GANADO" if float(goles_visitante) > float(goles_local) else "PERDIDO"
-                    else:
-                        partido["resultado_prediccion"] = "PENDIENTE"
             elif resultado is not None:
                 partido["estado"] = resultado.get("estado_texto") or resultado.get("estado", "PENDIENTE")
 
-        try:
-            historial_calibracion, _ = read_history(_ruta_historico())
-        except Exception as error:
-            print("No se pudo cargar histórico para calibrar probabilidades:", error)
-            historial_calibracion = {"partidos": []}
         historial_calibracion["partidos"] = [
             partido for partido in historial_calibracion.get("partidos", [])
             if isinstance(partido, dict) and partido_en_liga_habilitada(partido)
@@ -927,11 +987,43 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             if isinstance(anterior, dict) and anterior.get("fixture_id") is not None
         }
 
+        # Final results can be archived even if later odds/pick work fails. A
+        # newly discovered finished fixture receives only official result data;
+        # historical probabilities/quotes are never synthesized after kickoff.
+        finalizados_para_archivo = []
+        for partido in partidos:
+            if not partido.get("es_finalizado"):
+                continue
+            anterior = historico_por_fixture.get(str(partido.get("fixture_id")))
+            if isinstance(anterior, dict):
+                partido["picks_valor"] = [
+                    dict(pick) for pick in anterior.get("picks_valor", []) if isinstance(pick, dict)
+                ]
+                partido["predicciones"] = [
+                    dict(snapshot) for snapshot in anterior.get("predicciones", []) if isinstance(snapshot, dict)
+                ]
+                partido["odds"] = anterior.get("odds", partido.get("odds", {}))
+            else:
+                partido["picks_valor"] = []
+                partido["predicciones"] = []
+                partido["odds"] = {}
+                partido["clasificacion_observacion"] = "legacy_historica"
+                partido["origen_registro"] = "resultado_oficial_retroactivo_sin_pronostico"
+                partido["captura_prepartido_verificable"] = False
+            liquidar_picks_finalizados(partido, partido.get("resultado_real"))
+            finalizados_para_archivo.append(partido)
+        if finalizados_para_archivo:
+            _guardar_historico(finalizados_para_archivo)
+
         # Reuse persistent pre-match prices across Vercel cold starts; fetch at most every three hours.
         # without an exact two-sided market the value comparison stays estimated.
         for partido in partidos:
             estado_corto = str(partido.get("estado_api") or partido.get("estado") or "").upper()
-            if partido.get("es_finalizado") or estado_corto not in {"NS", "TBD", "PROGRAMADO"}:
+            if (
+                partido.get("es_finalizado")
+                or _fecha_local_partido(partido) < hoy.isoformat()
+                or estado_corto not in {"NS", "TBD", "PROGRAMADO"}
+            ):
                 continue
             fixture_id = partido.get("fixture_id")
             if fixture_id is None:
@@ -947,7 +1039,11 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                 partido["odds"] = cuotas
             elif not isinstance(partido.get("odds"), dict):
                 partido["odds"] = {}
-        total_picks = seleccionar_picks_dia(partidos, historial_calibracion.get("partidos", []))
+        partidos_activos = [
+            partido for partido in partidos
+            if not partido.get("es_finalizado") and _fecha_local_partido(partido) >= hoy.isoformat()
+        ]
+        total_picks = seleccionar_picks_dia(partidos_activos, historial_calibracion.get("partidos", []))
         datos["calibracion"] = {
             "muestras_verificadas_por_mercado": metricas_calibracion(
                 historial_calibracion.get("partidos", []), datetime.now(timezone.utc),
@@ -959,9 +1055,6 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
                 if pick.get("calibracion_activa")
             }),
         }
-        for partido in partidos:
-            if partido.get("es_finalizado"):
-                liquidar_picks_finalizados(partido, partido.get("resultado_real"))
         # New active fixtures are eligible only when this league has
         # demonstrated reliable provider-confirmed settlement coverage per market.
         cobertura_ligas = resumir_cobertura_ligas(historial_calibracion.get("partidos", []))
@@ -971,7 +1064,9 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             # Keep collecting pre-match evidence for configured leagues while they
             # build enough verified results to pass the public-data quality gate.
             partido["captura_habilitada"] = (
-                bool(registrar_capturas) and not bool(partido.get("es_finalizado"))
+                bool(registrar_capturas)
+                and not bool(partido.get("es_finalizado"))
+                and _fecha_local_partido(partido) >= hoy.isoformat()
             )
             if not elegible and not partido.get("es_finalizado"):
                 partido["mensaje"] = "Liga en validación: cobertura insuficiente de estadísticas finales confirmadas"
@@ -981,7 +1076,8 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
         _guardar_historico(partidos)
         partidos_publicos = [
             partido for partido in partidos
-            if partido.get("es_finalizado") or partido.get("liga_elegible_datos_reales")
+            if partido.get("es_finalizado")
+            or (_fecha_local_partido(partido) >= hoy.isoformat() and partido.get("liga_elegible_datos_reales"))
         ]
         for partido in partidos_publicos:
             partido.pop("captura_habilitada", None)
@@ -1010,8 +1106,8 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
         datos["total_mercados_confianza_baja"] = bajas_por_cobertura  # compatibilidad; mide cobertura, no precisión.
         datos["total_partidos_analizados"] = sum(1 for partido in partidos_publicos if not partido.get("es_finalizado"))
         return datos
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return {"partidos": [], "picks_valor": [], "total_picks_valor": 0}
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise HistoryReadError("No se pudo procesar la cartelera y el histórico") from error
 
 
 @app.get("/api/historico")
@@ -1024,18 +1120,21 @@ def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
         except Exception:
             raise HTTPException(status_code=503, detail="Dataset congelado de Preview no disponible")
     ruta = _ruta_historico()
-    try:
-        payload, _ = read_history(ruta)
-        partidos = payload.get("partidos", []) if isinstance(payload, dict) else []
-    except Exception as error:
-        print("No se pudo leer el histórico persistente:", error)
-        partidos = []
+    payload, _ = read_history(ruta)
+    if not isinstance(payload, dict) or not isinstance(payload.get("partidos"), list):
+        raise HistoryReadError("El histórico no tiene el formato esperado")
+    partidos = payload["partidos"]
     partidos = [
         p for p in partidos
         if isinstance(p, dict) and p.get("es_finalizado") and partido_en_liga_habilitada(p)
     ]
     partidos.sort(key=lambda p: str(p.get("fecha_local", p.get("fecha", ""))), reverse=True)
-    picks = [pick for partido in partidos for pick in partido.get("picks_valor", []) if isinstance(pick, dict)]
+    picks = [
+        pick
+        for partido in partidos
+        for pick in (partido.get("picks_valor") if isinstance(partido.get("picks_valor"), list) else [])
+        if isinstance(pick, dict)
+    ]
     liquidados_verificados = [
         p for p in picks
         if p.get("resultado_pick") in {"GANADO", "PERDIDO"}
@@ -1049,7 +1148,12 @@ def obtener_historico(preview_case: Optional[str] = None) -> Dict[str, object]:
         p for p in partidos
         if p.get("clasificacion_observacion") not in {"legacy_historica", "prospectiva_verificable"}
     ]
-    picks_por_partido = [(partido, pick) for partido in partidos for pick in partido.get("picks_valor", []) if isinstance(pick, dict)]
+    picks_por_partido = [
+        (partido, pick)
+        for partido in partidos
+        for pick in (partido.get("picks_valor") if isinstance(partido.get("picks_valor"), list) else [])
+        if isinstance(pick, dict)
+    ]
     picks_liquidados = [
         (partido, pick) for partido, pick in picks_por_partido
         if pick.get("resultado_pick") in {"GANADO", "PERDIDO"}

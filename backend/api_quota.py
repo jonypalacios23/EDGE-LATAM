@@ -210,6 +210,10 @@ def _blob_parts() -> Tuple[object, object]:
                 "No hay almacenamiento compartido para coordinar la cuota", retryable=False,
             )
         return None, None
+    # In production, reads must go through the Node SDK's documented
+    # useCache:false option. Keep the Python client only for local tests/dev.
+    if os.environ.get("VERCEL", "").casefold() == "1":
+        return storage, None
     return storage, storage._blob_client()
 
 
@@ -219,9 +223,16 @@ def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Option
             "preview", "PREVIEW_STORAGE_DISABLED",
             "La coordinación de cuota está deshabilitada en Preview", retryable=False,
         )
+    missing_error = getattr(blob, "BlobNotFoundError", FileNotFoundError) if blob is not None else FileNotFoundError
     try:
-        result = blob.get_blob(QUOTA_BLOB_PATH, access="private")
-    except getattr(blob, "BlobNotFoundError", FileNotFoundError):
+        if blob is None:
+            raw, etag = storage.read_blob_consistently(QUOTA_BLOB_PATH)
+            if raw is None:
+                return {}, None
+        else:
+            result = blob.get_blob(QUOTA_BLOB_PATH, access="private")
+            raw, etag = result.body, getattr(getattr(result, "metadata", None), "etag", None)
+    except missing_error:
         return {}, None
     except Exception as error:
         raise OperationalError(
@@ -229,7 +240,7 @@ def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Option
             "No se pudo leer el contador compartido de cuota", retryable=True,
         ) from error
     try:
-        payload = json.loads(result.body.decode("utf-8"))
+        payload = json.loads(raw.decode("utf-8"))
     except (AttributeError, UnicodeError, json.JSONDecodeError) as error:
         raise OperationalError(
             "api_quota", "API_QUOTA_STATE_INVALID",
@@ -240,7 +251,7 @@ def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Option
             "api_quota", "API_QUOTA_STATE_INVALID",
             "El contador compartido de cuota no es válido", retryable=False,
         )
-    return payload, getattr(getattr(result, "metadata", None), "etag", None)
+    return payload, etag
 
 
 def _write_blob(blob: object, state: Dict[str, object], etag: Optional[str]) -> bool:
@@ -287,6 +298,14 @@ def _mutate(operation) -> object:
         if _write_blob(blob, state, etag):
             _print_alerts(alerts)
             return result
+        print(json.dumps({
+            "event": "api_quota_cas_conflict",
+            "dependency": "vercel_blob",
+            "code": "API_QUOTA_STATE_ETAG_CONFLICT",
+            "stage": "quota_mutation",
+            "attempt": attempt + 1,
+            "max_attempts": 6,
+        }, sort_keys=True))
         time.sleep(min(0.01 * (attempt + 1), 0.05))
     raise OperationalError(
         "api_quota", "API_QUOTA_STATE_CONFLICT",
