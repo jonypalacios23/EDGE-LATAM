@@ -235,6 +235,11 @@ def _read_blob(storage: object, blob: object) -> Tuple[Dict[str, object], Option
     except missing_error:
         return {}, None
     except Exception as error:
+        if getattr(error, "code", None) == "STORAGE_READ_INCONSISTENT":
+            raise OperationalError(
+                "api_quota", "API_QUOTA_STATE_READ_INCONSISTENT",
+                "El contador compartido cambió durante la lectura; no se reservó cuota", retryable=True,
+            ) from error
         raise OperationalError(
             "api_quota", "API_QUOTA_STATE_READ_FAILED",
             "No se pudo leer el contador compartido de cuota", retryable=True,

@@ -23,6 +23,7 @@ class _Response:
             "X-Edge-Blob-ETag": '"origin-2"',
             "X-Edge-Blob-ETag-SHA256": hashlib.sha256(b'"origin-2"').hexdigest(),
             "X-Edge-Blob-Body-SHA256": hashlib.sha256(body).hexdigest(),
+            "X-Edge-Blob-HEAD-Size": str(len(body)),
             "Content-Encoding": "identity",
             "Content-Length": str(len(body)),
         }
@@ -101,6 +102,39 @@ def test_un_404_generico_no_se_confunde_con_blob_ausente():
             raise AssertionError("Un 404 ajeno al Blob debe ser error de ruta")
 
 
+def test_cambio_entre_head_y_get_es_error_de_lectura_inconsistente():
+    from urllib.error import HTTPError
+    failure = HTTPError("https://edge-latam.vercel.app/api/blob-read", 409, "Conflict", {}, None)
+    failure.read = lambda size=-1: b'{"code":"BLOB_READ_CONCURRENT_CHANGE"}'
+    opener = _Opener(failure)
+    env = {"VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "test-only"}
+    with patch.dict(os.environ, env, clear=False), \
+         patch.object(historico_storage, "is_vercel_preview", return_value=False), \
+         patch.object(historico_storage.urllib.request, "build_opener", return_value=opener):
+        try:
+            historico_storage.read_blob_consistently(historico_storage.BLOB_PATH)
+        except historico_storage.HistoryReadInconsistentError as error:
+            assert error.code == "STORAGE_READ_INCONSISTENT"
+        else:
+            raise AssertionError("Un cambio durante la lectura debe rechazarse como inconsistencia")
+
+
+def test_cuota_no_reserva_si_el_estado_cambia_durante_lectura():
+    env = {"VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "test-only"}
+    with patch.dict(os.environ, env, clear=False), \
+         patch.object(api_quota, "is_vercel_preview", return_value=False), \
+         patch.object(historico_storage, "_blob_configured", return_value=True), \
+         patch.object(historico_storage, "read_blob_consistently", side_effect=historico_storage.HistoryReadInconsistentError("changed")), \
+         patch.object(api_quota, "_print_alerts"):
+        storage, blob = api_quota._blob_parts()
+        try:
+            api_quota._read_blob(storage, blob)
+        except Exception as error:
+            assert getattr(error, "code", None) == "API_QUOTA_STATE_READ_INCONSISTENT"
+        else:
+            raise AssertionError("No debe reservar cuota sobre una lectura inconsistente")
+
+
 def test_api_quota_uses_consistent_bridge_without_initializing_python_sdk_in_vercel():
     env = {"VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "test-only"}
     with patch.dict(os.environ, env, clear=False), \
@@ -159,10 +193,16 @@ def test_read_adapter_rejects_etag_fingerprint_or_compression_mismatch():
     bad_headers = [
         {"X-Edge-Blob-ETag": etag, "X-Edge-Blob-ETag-SHA256": "0" * 64,
          "X-Edge-Blob-Body-SHA256": hashlib.sha256(b'{"partidos":[]}').hexdigest(),
+         "X-Edge-Blob-HEAD-Size": "14",
          "Content-Encoding": "identity", "Content-Length": "14"},
         {"X-Edge-Blob-ETag": etag, "X-Edge-Blob-ETag-SHA256": hashlib.sha256(etag.encode()).hexdigest(),
          "X-Edge-Blob-Body-SHA256": hashlib.sha256(b'{"partidos":[]}').hexdigest(),
+         "X-Edge-Blob-HEAD-Size": "14",
          "Content-Encoding": "gzip", "Content-Length": "14"},
+        {"X-Edge-Blob-ETag": etag, "X-Edge-Blob-ETag-SHA256": hashlib.sha256(etag.encode()).hexdigest(),
+         "X-Edge-Blob-Body-SHA256": hashlib.sha256(b'{"partidos":[]}').hexdigest(),
+         "X-Edge-Blob-HEAD-Size": "99",
+         "Content-Encoding": "identity", "Content-Length": "14"},
     ]
     env = {"VERCEL": "1", "VERCEL_ENV": "production", "CRON_SECRET": "test-only"}
     for headers in bad_headers:

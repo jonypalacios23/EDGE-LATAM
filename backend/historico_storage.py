@@ -74,6 +74,10 @@ class HistoryReadError(HistoryStorageError):
     code = "STORAGE_READ_FAILED"
 
 
+class HistoryReadInconsistentError(HistoryReadError):
+    code = "STORAGE_READ_INCONSISTENT"
+
+
 class HistoryWriteError(HistoryStorageError):
     code = "STORAGE_WRITE_FAILED"
 
@@ -250,12 +254,17 @@ def read_blob_consistently(
                 body_sha256 = response.headers.get("X-Edge-Blob-Body-SHA256")
                 encoding = str(response.headers.get("Content-Encoding", "identity")).casefold()
                 declared_length = response.headers.get("Content-Length")
+                head_size_value = response.headers.get("X-Edge-Blob-HEAD-Size")
                 fingerprint = hashlib.sha256(etag.encode("utf-8")).hexdigest() if etag else None
                 body_fingerprint = hashlib.sha256(body).hexdigest()
                 try:
                     length_matches = declared_length is None or int(declared_length) == len(body)
                 except (TypeError, ValueError):
                     length_matches = False
+                try:
+                    head_size_matches = head_size_value is not None and int(head_size_value) == len(body)
+                except (TypeError, ValueError):
+                    head_size_matches = False
                 if (
                     len(body) > MAX_BLOB_READ_BYTES
                     or not etag
@@ -265,6 +274,7 @@ def read_blob_consistently(
                     or not hmac.compare_digest(body_fingerprint, body_sha256)
                     or encoding not in {"", "identity"}
                     or not length_matches
+                    or not head_size_matches
                 ):
                     _storage_log("blob_read_failed", "BLOB_READ_RESPONSE_INVALID", "origin_read", response.status,
                                  request_id=request_id, etag_sha256=fingerprint, body_bytes=len(body))
@@ -273,6 +283,15 @@ def read_blob_consistently(
                              request_id=request_id, etag_sha256=fingerprint, body_bytes=len(body), body_sha256=body_fingerprint)
                 return body, etag
         except urllib.error.HTTPError as error:
+            if error.code == 409:
+                try:
+                    payload = json.loads(error.read(2048).decode("utf-8"))
+                except (UnicodeError, json.JSONDecodeError):
+                    payload = {}
+                if isinstance(payload, dict) and payload.get("code") == "BLOB_READ_CONCURRENT_CHANGE":
+                    _storage_log("blob_read_rejected", "BLOB_READ_CONCURRENT_CHANGE", "head_get_head", 409,
+                                 request_id=request_id)
+                    raise HistoryReadInconsistentError("El objeto Blob cambió durante la lectura") from error
             if error.code == 404:
                 # Only the bridge's typed not-found response means absence. Any
                 # other 404 is treated as a route/configuration failure.

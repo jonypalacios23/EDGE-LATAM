@@ -81,6 +81,14 @@ test("fallo de precondición del SDK se conserva como HTTP 412", async () => {
   assert.equal(JSON.parse(res.body).code, "BLOB_WRITE_ETAG_CONFLICT");
 });
 
+test("Error genérico del proveedor no se clasifica como conflicto ETag", async () => {
+  const handler = createBlobWriteHandler({ env, put: async () => { throw new Error("temporary provider failure"); } });
+  const res = response();
+  await handler(request({ etag: '"v1"' }), res);
+  assert.equal(res.statusCode, 502);
+  assert.equal(JSON.parse(res.body).code, "BLOB_WRITE_PROVIDER_FAILED");
+});
+
 test("el ETag opaco se entrega idéntico al SDK sin usar If-Match en el puente", async () => {
   const opaque = 'W/"opaque-v1, exact"';
   let options;
