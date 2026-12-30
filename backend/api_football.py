@@ -16,12 +16,12 @@ from urllib.request import Request, urlopen
 if __package__:
     from .card_quality import reconcile_cards
     from .api_quota import api_process, record_response_headers, reserve_api_request
-    from .operation_errors import OperationalError
+    from .operation_errors import OperationalError, correlation_id
     from .preview_mode import is_vercel_preview
 else:
     from card_quality import reconcile_cards
     from api_quota import api_process, record_response_headers, reserve_api_request
-    from operation_errors import OperationalError
+    from operation_errors import OperationalError, correlation_id
     from preview_mode import is_vercel_preview
 
 
@@ -41,6 +41,21 @@ _STATS_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
 _STATS_LOCK = threading.RLock()
 _FIXTURE_CACHE: Dict[int, Tuple[float, Dict[str, object]]] = {}
 _FIXTURE_LOCK = threading.RLock()
+
+
+def _safe_api_log(event: str, fixture_id: object, stage: str, error: object = None) -> None:
+    code = error.code if isinstance(error, OperationalError) else type(error).__name__ if error is not None else None
+    entry = {
+        "event": event,
+        "dependency": "api_football",
+        "stage": stage,
+        "fixture_id": fixture_id,
+        "code": code,
+        "correlation_id": correlation_id(),
+    }
+    if isinstance(error, OperationalError):
+        entry["provider_status"] = error.provider_status
+    print(json.dumps(entry, sort_keys=True))
 _API_RESPONSE_CACHE: Dict[tuple, Tuple[float, Dict[str, object]]] = {}
 _API_RESPONSE_LOCK = threading.RLock()
 
@@ -286,13 +301,13 @@ def obtener_cuotas_fixture(fixture_id: object, force: bool = False) -> Dict[str,
     except OperationalError as error:
         if error.code.startswith("API_QUOTA_"):
             raise
-        print("Error API-Football odds fixture={}: {}".format(fixture, error))
+        _safe_api_log("provider_failure", fixture, "odds", error)
         odds = {"_meta": {"capturada_en": datetime.now(timezone.utc).isoformat(), "api_ok": False}}
         with _ODDS_LOCK:
             _ODDS_CACHE[fixture] = (ahora, odds, False)
         return odds
     except Exception as error:
-        print("Error API-Football odds fixture={}: {}".format(fixture, error))
+        _safe_api_log("provider_failure", fixture, "odds", error)
         odds = {
             "_meta": {
                 "capturada_en": datetime.now(timezone.utc).isoformat(),
@@ -428,9 +443,9 @@ def _stats_for_fixture(
     except OperationalError as error:
         if error.code.startswith("API_QUOTA_"):
             raise
-        print("API-Football events fixture={} error: {}".format(fixture_id, error))
+        _safe_api_log("provider_failure", fixture_id, "events", error)
     except Exception as error:
-        print("API-Football events fixture={} error: {}".format(fixture_id, error))
+        _safe_api_log("provider_failure", fixture_id, "events", error)
 
     cards_audit = reconcile_cards(payload, None, events_payload, home_id, away_id)
     player_audit_error = None
@@ -444,18 +459,24 @@ def _stats_for_fixture(
             if error.code.startswith("API_QUOTA_"):
                 raise
             player_audit_error = error.code
-            print("API-Football card player audit fixture={} code={}".format(fixture_id, error.code))
+            _safe_api_log("provider_failure", fixture_id, "player_card_audit", error)
         except Exception as error:
             player_audit_error = type(error).__name__
-            print("API-Football card player audit fixture={} code={}".format(fixture_id, player_audit_error))
+            _safe_api_log("provider_failure", fixture_id, "player_card_audit", error)
     yellow = cards_audit.get("yellow_total")
     red = cards_audit.get("red_total")
     cards = cards_audit.get("combined_total")
     mismatch = cards_audit.get("quality") == "CONFLICTO_NUMERICO"
     if mismatch:
-        print("API-Football card source conflict fixture={} yellow_status={} red_status={}".format(
-            fixture_id, cards_audit.get("yellow_status"), cards_audit.get("red_status"),
-        ))
+        print(json.dumps({
+            "event": "card_source_conflict",
+            "dependency": "api_football",
+            "fixture_id": fixture_id,
+            "stage": "card_reconciliation",
+            "yellow_status": cards_audit.get("yellow_status"),
+            "red_status": cards_audit.get("red_status"),
+            "correlation_id": correlation_id(),
+        }, sort_keys=True))
     resultado = {
         "corners_total": corners,
         "tarjetas_total": cards,
@@ -547,7 +568,7 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
                 "tarjetas_amarillas_total": None,
                 "tarjetas_rojas_total": None,
                 "tiros_a_puerta_total": None,
-                "error_estadisticas": str(error),
+                "error_estadisticas_code": error.code,
                 "fuente_estadisticas": "API-Football",
             })
         except Exception as error:
@@ -557,10 +578,10 @@ def _fixture_to_result(fixture_row: Dict[str, object]) -> Optional[Dict[str, obj
                 "tarjetas_amarillas_total": None,
                 "tarjetas_rojas_total": None,
                 "tiros_a_puerta_total": None,
-                "error_estadisticas": str(error),
+                "error_estadisticas_code": type(error).__name__,
                 "fuente_estadisticas": "API-Football",
             })
-            print("Error API-Football statistics fixture={}: {}".format(fixture.get("id"), error))
+            _safe_api_log("provider_failure", fixture.get("id"), "statistics", error)
     result["consultado_en"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     return result
 
@@ -572,6 +593,25 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
     fixture_ids = set()
     requests_cache: Dict[tuple, List[object]] = {}
     for partido in partidos:
+        fixture_id = partido.get("fixture_id")
+        if fixture_id is not None:
+            try:
+                resultado_por_id = obtener_resultado_por_fixture_id(fixture_id)
+            except OperationalError as error:
+                if error.code.startswith("API_QUOTA_"):
+                    raise
+                resultado_por_id = None
+                _safe_api_log("fixture_id_lookup_failed", fixture_id, "fixture_id", error)
+            if resultado_por_id is not None:
+                requested_ids = {str(partido.get("local_id")), str(partido.get("visitante_id"))}
+                response_ids = {str(resultado_por_id.get("local_id")), str(resultado_por_id.get("visitante_id"))}
+                if None not in {partido.get("local_id"), partido.get("visitante_id")} and requested_ids != response_ids:
+                    _safe_api_log("fixture_identity_conflict", fixture_id, "fixture_id")
+                else:
+                    if fixture_id not in fixture_ids:
+                        results.append(resultado_por_id)
+                        fixture_ids.add(fixture_id)
+                    continue
         fecha = str(partido.get("fecha", "")).split("T", 1)[0]
         season = partido.get("season")
         if season is None:
@@ -604,10 +644,10 @@ def obtener_resultados_partidos(partidos: Sequence[Dict[str, object]]) -> List[D
                 except OperationalError as error:
                     if error.code.startswith("API_QUOTA_"):
                         raise
-                    print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
+                    _safe_api_log("team_date_lookup_failed", partido.get("fixture_id"), "team_date", error)
                     requests_cache[cache_key] = []
                 except Exception as error:
-                    print("Error API-Football fixtures team={} date={}: {}".format(team_id, fecha, error))
+                    _safe_api_log("team_date_lookup_failed", partido.get("fixture_id"), "team_date", error)
                     # Keep processing the other fixtures so one failed lookup cannot blank the full slate.
                     requests_cache[cache_key] = []
             fixture_rows.extend(requests_cache[cache_key])

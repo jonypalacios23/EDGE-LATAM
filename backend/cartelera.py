@@ -163,7 +163,14 @@ def obtener_cartelera_diaria(
                 partido["datos_en_vivo"] = True
             except Exception as error:
                 partido["resultado_real"] = None
-                print("Error consultando resultado fixture {}: {}".format(fixture_id, error))
+                code = error.code if hasattr(error, "code") else type(error).__name__
+                print(json.dumps({
+                    "event": "fixture_result_enrichment_failed",
+                    "dependency": "api_football",
+                    "fixture_id": fixture_id,
+                    "code": code,
+                    "stage": "fixture_enrichment",
+                }, sort_keys=True))
         else:
             partido["resultado_real"] = None
             partido["datos_en_vivo"] = False
