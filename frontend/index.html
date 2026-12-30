@@ -601,7 +601,8 @@
         const partidos = esPreview
           ? todos
           : todos.filter((partido) => fechaLocalPartido(partido) === hoy || (!partido.fecha && !esPartidoFinal(partido)));
-        const firma = JSON.stringify(partidos.map((partido) => ({
+        const firma = JSON.stringify({
+          partidos: partidos.map((partido) => ({
           id: clavePartidoUI(partido),
           liga: nombreLigaVisible(partido),
           estado: etiquetaEstadoPartido(partido),
@@ -613,7 +614,9 @@
             pick.probabilidad_implicita_pct, pick.resultado_pick, pick.total_real,
             pick.total_estimado, pick.resultado_estimado, pick.comparacion_estimada,
           ]),
-        })));
+          })),
+          aviso_persistencia: datos.aviso_persistencia || null,
+        });
         const totalMercados = partidos.reduce((suma, p) => suma + (Array.isArray(p.picks_valor) ? p.picks_valor.length : 0), 0);
         const picksVerdes = partidos.reduce((suma, p) => suma + (p.picks_valor || []).filter((pick) => pick.tiene_valor).length, 0);
         const partidosConValor = partidos.filter((p) => (p.picks_valor || []).some((pick) => pick.tiene_valor)).length;
@@ -630,6 +633,13 @@
         const claveEnfocada = elementoEnfocado?.dataset.refreshKey;
         const scrollAntes = window.scrollY;
         const fragmento = document.createDocumentFragment();
+        if (datos.aviso_persistencia) {
+          const avisoPersistencia = document.createElement("li");
+          avisoPersistencia.className = "aviso-desactualizado";
+          avisoPersistencia.setAttribute("role", "status");
+          avisoPersistencia.textContent = datos.aviso_persistencia;
+          fragmento.appendChild(avisoPersistencia);
+        }
         const grupos = new Map();
         partidos.forEach((partido) => {
           const liga = nombreLigaVisible(partido);

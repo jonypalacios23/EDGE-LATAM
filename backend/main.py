@@ -521,10 +521,15 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
             if isinstance(actual.get("resultado_real"), dict):
                 resultado_previo = anterior.get("resultado_real")
                 resultado_actual = dict(resultado_previo) if isinstance(resultado_previo, dict) else {}
+                # Poll time is operational metadata, not a new result. Updating
+                # it on every public refresh causes needless CAS writes and
+                # amplifies ETag contention for otherwise unchanged finals.
                 resultado_actual.update({
                     campo: valor for campo, valor in actual["resultado_real"].items()
-                    if valor is not None
+                    if valor is not None and campo != "consultado_en"
                 })
+                if "consultado_en" not in resultado_actual and actual["resultado_real"].get("consultado_en"):
+                    resultado_actual["consultado_en"] = actual["resultado_real"]["consultado_en"]
                 anterior["resultado_real"] = resultado_actual
             if isinstance(actual.get("odds"), dict) and actual["odds"]:
                 anterior["odds"] = actual["odds"]
@@ -550,15 +555,16 @@ def _combinar_historico(contenido: Dict[str, object], partidos: list) -> Tuple[D
 def _guardar_historico(partidos: list, max_intentos: int = 4) -> None:
     """Merge and persist with bounded ETag retries; fail closed on every storage error."""
     ruta = _ruta_historico()
+    storage_request_id = correlation_id()
     for intento in range(1, max_intentos + 1):
         # A read error intentionally propagates. Never replace it with an empty
         # payload, which could erase Blob data on the subsequent write.
-        contenido, etag = read_history(ruta)
+        contenido, etag = read_history(ruta, request_id=storage_request_id)
         combinado, cambio = _combinar_historico(contenido, partidos)
         if not cambio:
             return
         try:
-            write_history(combinado, ruta, expected_etag=etag)
+            write_history(combinado, ruta, expected_etag=etag, request_id=storage_request_id)
             return
         except HistoryConflictError:
             if intento == max_intentos:
@@ -566,6 +572,22 @@ def _guardar_historico(partidos: list, max_intentos: int = 4) -> None:
             # Re-read and merge again on the next iteration. No blind overwrite.
             continue
     raise HistoryConflictError("Se agotaron los reintentos de concurrencia del histórico")
+
+
+def _intentar_guardar_historico(partidos: list, etapa: str) -> bool:
+    """Return persistence status so a storage conflict does not blank the board."""
+    try:
+        _guardar_historico(partidos)
+        return True
+    except HistoryStorageError as error:
+        print(json.dumps({
+            "event": "history_persist_failed",
+            "dependency": getattr(error, "dependency", "vercel_blob"),
+            "code": error.code,
+            "stage": etapa,
+            "correlation_id": correlation_id(),
+        }, ensure_ascii=False, sort_keys=True))
+        return False
 
 
 def liquidar_mercado(
@@ -770,6 +792,7 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
         if not isinstance(datos, dict) or not isinstance(datos.get("partidos"), list):
             return {"partidos": [], "picks_valor": []}
         datos["error_api"] = False
+        persistencia_resultados_oficiales: Optional[bool] = None
 
         # Validate persistent history before spending provider quota or doing
         # any update work. A failed read must not masquerade as empty history.
@@ -1013,7 +1036,9 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             liquidar_picks_finalizados(partido, partido.get("resultado_real"))
             finalizados_para_archivo.append(partido)
         if finalizados_para_archivo:
-            _guardar_historico(finalizados_para_archivo)
+            persistencia_resultados_oficiales = _intentar_guardar_historico(
+                finalizados_para_archivo, "final_results_archive",
+            )
 
         # Reuse persistent pre-match prices across Vercel cold starts; fetch at most every three hours.
         # without an exact two-sided market the value comparison stays estimated.
@@ -1073,7 +1098,16 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
             if partido.get("captura_habilitada"):
                 sombra = calcular_sombra_goles(partido, historial_calibracion.get("partidos", []))
                 partido["modelos_sombra"] = [sombra] if sombra else []
-        _guardar_historico(partidos)
+        capturas_objetivo = bool(
+            registrar_capturas
+            and any(
+                partido.get("captura_habilitada") and not partido.get("es_finalizado")
+                for partido in partidos
+            )
+        )
+        persistencia_completa = _intentar_guardar_historico(partidos, "board_and_snapshot_archive")
+        if persistencia_completa and finalizados_para_archivo:
+            persistencia_resultados_oficiales = True
         partidos_publicos = [
             partido for partido in partidos
             if partido.get("es_finalizado")
@@ -1105,6 +1139,22 @@ def obtener_partidos_api(registrar_capturas: bool = True, preview_case: Optional
         datos["total_mercados_disponibilidad_baja"] = bajas_por_cobertura
         datos["total_mercados_confianza_baja"] = bajas_por_cobertura  # compatibilidad; mide cobertura, no precisión.
         datos["total_partidos_analizados"] = sum(1 for partido in partidos_publicos if not partido.get("es_finalizado"))
+        datos["persistencia"] = {
+            "historico_actualizado": bool(
+                persistencia_completa or persistencia_resultados_oficiales is True
+            ),
+            "resultados_oficiales_persistidos": persistencia_resultados_oficiales,
+            "capturas_prepartido_intentadas": capturas_objetivo,
+            "capturas_prepartido_persistidas": bool(persistencia_completa) if capturas_objetivo else None,
+            "evidencia_prospectiva_contabilizable": bool(persistencia_completa) if capturas_objetivo else None,
+        }
+        if persistencia_resultados_oficiales is False or (capturas_objetivo and not persistencia_completa):
+            avisos = []
+            if persistencia_resultados_oficiales is False:
+                avisos.append("la actualización de los resultados oficiales no quedó guardada")
+            if capturas_objetivo and not persistencia_completa:
+                avisos.append("las capturas nuevas no se guardaron y no cuentan como evidencia prospectiva")
+            datos["aviso_persistencia"] = "Los partidos se cargaron, pero " + "; además, ".join(avisos) + "."
         return datos
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise HistoryReadError("No se pudo procesar la cartelera y el histórico") from error
@@ -1313,6 +1363,10 @@ def actualizar_partidos_automaticamente(
             retryable=provider_code in {"API_NETWORK_FAILURE", "API_TIMEOUT", "API_PROVIDER_5XX"},
         )
         raise _cron_http_error(error, request_id, "RESULT_UPDATE_FAILED")
+    persistencia = datos.get("persistencia") if isinstance(datos, dict) else None
+    if isinstance(persistencia, dict) and persistencia.get("resultados_oficiales_persistidos") is False:
+        error = HistoryWriteError("No se persistieron los resultados oficiales consultados")
+        raise _cron_http_error(error, request_id, "RESULT_HISTORY_PERSIST_FAILED")
     partidos = datos.get("partidos", []) if isinstance(datos, dict) else []
     finalizados = [
         partido for partido in partidos

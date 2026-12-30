@@ -41,9 +41,13 @@ test("SDK @vercel/blob instalado realiza lectura privada origin con cache=0", as
     await handler({ method: "POST", headers: {
       authorization: "Bearer test-secret",
       "x-edge-blob-path": "edge-latam/historico_partidos.json",
+      "x-edge-correlation-id": "c".repeat(32),
     } }, res);
     assert.equal(res.statusCode, 200, providerError ? `${providerError.name}: ${providerError.message}` : `SDK read failed; code=${res.body}`);
-    assert.equal(res.headers.ETag, '"fresh-origin-etag"');
+    assert.equal(res.headers["X-Edge-Blob-ETag"], '"fresh-origin-etag"');
+    assert.equal(res.headers["X-Edge-Blob-ETag-SHA256"], require("node:crypto").createHash("sha256").update('"fresh-origin-etag"').digest("hex"));
+    assert.equal(res.headers["X-Edge-Blob-Body-SHA256"], require("node:crypto").createHash("sha256").update(Buffer.from('{"partidos":[]}')).digest("hex"));
+    assert.equal(res.headers["Content-Encoding"], "identity");
     assert.equal(res.body.toString(), '{"partidos":[]}');
     agent.assertNoPendingInterceptors();
   } finally {
