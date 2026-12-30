@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { MockAgent, getGlobalDispatcher, setGlobalDispatcher } = require("undici");
@@ -21,12 +22,18 @@ function response() {
 }
 
 function request({ auth = "Bearer compatibility-test-secret", etag } = {}) {
+  const body = Buffer.from('{"partidos":[]}');
   const headers = {
     authorization: auth,
     "x-edge-blob-path": "edge-latam/historico_partidos.json",
+    "x-edge-blob-body-sha256": createHash("sha256").update(body).digest("hex"),
   };
-  if (etag !== undefined) headers["if-match"] = etag;
-  return { method: "POST", headers, body: Buffer.from('{"partidos":[]}') };
+  headers["x-edge-correlation-id"] = "b".repeat(32);
+  if (etag !== undefined) {
+    headers["x-edge-blob-etag"] = etag;
+    headers["x-edge-blob-etag-sha256"] = createHash("sha256").update(etag, "utf8").digest("hex");
+  }
+  return { method: "POST", headers, body };
 }
 
 async function withBlobTransport(statusCode, body, run) {

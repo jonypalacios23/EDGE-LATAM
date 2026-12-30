@@ -7,6 +7,10 @@ const handler = createBlobReadHandler({
     const sdk = await import("@vercel/blob");
     return sdk.get(...args);
   },
+  head: async (...args) => {
+    const sdk = await import("@vercel/blob");
+    return sdk.head(...args);
+  },
 });
 
 module.exports = handler;

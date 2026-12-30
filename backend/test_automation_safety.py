@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import tempfile
 import copy
@@ -115,18 +116,26 @@ def test_conflicto_etag_relee_combina_y_reintenta_sin_perder_filas():
         ({"partidos": [first, concurrent]}, "etag-2"),
     ])
     writes = []
+    read_request_ids = []
+    write_request_ids = []
 
-    def fake_write(payload, path, expected_etag=None):
+    def fake_write(payload, path, expected_etag=None, request_id=None):
         writes.append((payload, expected_etag))
+        write_request_ids.append(request_id)
         if len(writes) == 1:
             raise HistoryConflictError("conflict")
 
+    def fake_read(_path, request_id=None):
+        read_request_ids.append(request_id)
+        return next(reads)
+
     with patch.object(main, "_ruta_historico", return_value=Path("unused.json")), \
-         patch.object(main, "read_history", side_effect=lambda _path: next(reads)), \
+         patch.object(main, "read_history", side_effect=fake_read), \
          patch.object(main, "write_history", side_effect=fake_write):
         main._guardar_historico([_nuevo_partido(7003)])
 
     assert len(writes) == 2
+    assert read_request_ids[0] == read_request_ids[1] == write_request_ids[0] == write_request_ids[1]
     assert writes[0][1] == "etag-1" and writes[1][1] == "etag-2"
     ids = [row["fixture_id"] for row in writes[1][0]["partidos"]]
     assert ids == [7001, 7002, 7003]
@@ -328,7 +337,9 @@ def test_adaptador_condicional_python_autentica_y_transmite_etag_sin_exponerlo()
     assert request.get_method() == "POST"
     assert request.data == b'{"partidos":[]}'
     assert request.get_header("Authorization") == "Bearer internal-test-secret"
-    assert request.get_header("If-match") == '"etag-1"'
+    assert request.get_header("X-edge-blob-etag") == '"etag-1"'
+    assert request.get_header("X-edge-blob-etag-sha256") == hashlib.sha256(b'"etag-1"').hexdigest()
+    assert request.get_header("If-match") is None
     assert request.get_header("X-edge-blob-path") == historico_storage.BLOB_PATH
     assert timeout == 12
     assert len(handlers) == 1
